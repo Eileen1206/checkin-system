@@ -1,5 +1,5 @@
 from unittest.mock import patch
-from django.test import TestCase, Client
+from django.test import TestCase, Client, override_settings
 from django.contrib.auth.models import User
 from django.urls import reverse
 from django.core.cache import cache
@@ -2464,3 +2464,74 @@ class ShiftOverrideTest(TestCase):
                     'kind': 'leave', 'hours': 2, 'leave_type': 'personal'})
         self.assertTrue(self.ShiftOverride.objects.filter(date=self.d).exists())
         self.assertTrue(LeaveRecord.objects.filter(date=self.d).exists())
+
+
+class IdleSessionTimeoutTest(TestCase):
+    """管理後台閒置逾時自動登出"""
+
+    def setUp(self):
+        cache.clear()
+        User.objects.create_user(username='boss_idle', password='pass12345',
+                                 is_staff=True, is_superuser=True)
+        self.client.login(username='boss_idle', password='pass12345')
+
+    def _set_last_activity(self, seconds_ago):
+        import time as _time
+        from attendance.middleware import SESSION_KEY
+        session = self.client.session
+        session[SESSION_KEY] = int(_time.time()) - seconds_ago
+        session.save()
+
+    def test_active_session_passes_through(self):
+        resp = self.client.get('/dashboard/')
+        self.assertEqual(resp.status_code, 200)
+
+    def test_last_activity_is_recorded(self):
+        from attendance.middleware import SESSION_KEY
+        self.client.get('/dashboard/')
+        self.assertIn(SESSION_KEY, self.client.session)
+
+    def test_idle_beyond_limit_logs_out(self):
+        self._set_last_activity(1801)
+        resp = self.client.get('/dashboard/')
+        self.assertEqual(resp.status_code, 302)
+        self.assertIn('timeout=1', resp['Location'])
+        # 確實登出了：再打一次仍被擋
+        resp2 = self.client.get('/dashboard/')
+        self.assertEqual(resp2.status_code, 302)
+        self.assertIn('/accounts/login/', resp2['Location'])
+
+    def test_idle_within_limit_is_fine(self):
+        self._set_last_activity(1700)
+        resp = self.client.get('/dashboard/')
+        self.assertEqual(resp.status_code, 200)
+
+    def test_activity_resets_the_clock(self):
+        import time as _time
+        from attendance.middleware import SESSION_KEY
+        self._set_last_activity(1700)
+        self.client.get('/dashboard/')
+        # 剛才那次請求把時間推回現在，所以不會再被判逾時
+        self.assertGreater(self.client.session[SESSION_KEY], int(_time.time()) - 10)
+        self.assertEqual(self.client.get('/dashboard/').status_code, 200)
+
+    @override_settings(ADMIN_SESSION_IDLE_SECONDS=60)
+    def test_limit_is_configurable(self):
+        self._set_last_activity(61)
+        resp = self.client.get('/dashboard/')
+        self.assertEqual(resp.status_code, 302)
+        self.assertIn('timeout=1', resp['Location'])
+
+    def test_login_page_shows_timeout_notice(self):
+        self.client.logout()
+        resp = self.client.get('/accounts/login/?timeout=1')
+        self.assertIn('閒置過久', resp.content.decode())
+        resp = self.client.get('/accounts/login/')
+        self.assertNotIn('閒置過久', resp.content.decode())
+
+    def test_unauthenticated_line_webhook_is_unaffected(self):
+        """LINE webhook 沒有登入 session，不該被中介層碰到"""
+        self.client.logout()
+        resp = self.client.post('/attendance/webhook/', data='{}',
+                                content_type='application/json')
+        self.assertNotEqual(resp.status_code, 302)

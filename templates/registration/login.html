@@ -23,6 +23,12 @@
     <!-- 登入卡片 -->
     <div class="bg-white rounded-2xl shadow-sm border border-gray-100 p-8">
 
+        {% if request.GET.timeout %}
+        <div class="mb-4 px-4 py-3 bg-[#FBF3D8] border border-[#E0C64F] rounded-xl text-sm text-[#7A5E12]">
+            閒置過久，已自動登出，請重新登入。
+        </div>
+        {% endif %}
+
         {% if form.errors %}
         <div class="mb-4 px-4 py-3 bg-red-50 border border-red-200 rounded-xl text-sm text-red-600">
             帳號或密碼錯誤，請重試。
