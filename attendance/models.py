@@ -323,6 +323,91 @@ class LeaveRequest(models.Model):
         return records
 
 
+class OvertimeRequest(models.Model):
+    """加班申請：有核准才套加成倍率。
+
+    時數由系統從打卡算出（detected_minutes），員工在 LINE 按確認即可，
+    不用自己填數字。老闆核准時可以改小（minutes），但不會超過實際超時。
+
+    未申請或未核准的超時時數仍照 ×1 計入底薪 —— 只要出勤紀錄顯示有加班
+    事實，雇主就有給付義務，「沒申請」只能等於「沒有加成」。
+    """
+    STATUS_PENDING = 'pending'
+    STATUS_APPROVED = 'approved'
+    STATUS_DENIED = 'denied'
+    STATUS_CHOICES = [
+        (STATUS_PENDING,  '待審核'),
+        (STATUS_APPROVED, '已核准'),
+        (STATUS_DENIED,   '已拒絕'),
+    ]
+    SOURCE_CHOICES = [
+        ('line',  '員工申請'),
+        ('admin', '老闆代登'),
+    ]
+
+    employee = models.ForeignKey(Employee, on_delete=models.CASCADE,
+                                 related_name='overtime_requests', verbose_name='員工')
+    date = models.DateField('日期')
+    day_class = models.CharField('日別', max_length=10, blank=True,
+                                 help_text='申請當下的日別快照：平日／休息日／例假／國定假日')
+    detected_minutes = models.IntegerField('系統偵測加班分鐘', default=0)
+    minutes = models.IntegerField('核准加班分鐘', default=0,
+                                  help_text='預設等於偵測值；實際計薪時仍以當天真實超時為上限')
+    status = models.CharField('狀態', max_length=10, choices=STATUS_CHOICES,
+                              default=STATUS_PENDING)
+    source = models.CharField('來源', max_length=10, choices=SOURCE_CHOICES, default='line')
+    requested_at = models.DateTimeField('申請時間', auto_now_add=True)
+    processed_at = models.DateTimeField('處理時間', null=True, blank=True)
+    processed_by = models.ForeignKey(User, on_delete=models.SET_NULL, null=True, blank=True,
+                                     related_name='processed_overtime', verbose_name='處理者')
+
+    class Meta:
+        verbose_name = '加班申請'
+        verbose_name_plural = '加班申請'
+        unique_together = [['employee', 'date']]
+        ordering = ['-date']
+
+    def __str__(self):
+        return f"{self.employee} {self.date} 加班 {self.minutes} 分（{self.get_status_display()}）"
+
+    @property
+    def hours(self):
+        return round(self.minutes / 60, 2)
+
+    @property
+    def hm(self):
+        h, m = divmod(int(self.minutes), 60)
+        if h and m:
+            return f'{h}小時{m}分'
+        return f'{h}小時' if h else f'{m}分'
+
+
+class OvertimeFilingWindow(models.Model):
+    """補申請窗口：人資開放某個月份讓員工補登漏掉的加班申請。
+
+    平常員工只能申請最近幾天的加班（OVERTIME_SELF_FILING_DAYS），
+    窗口開啟後該月任一天都能補。
+    """
+    year = models.IntegerField('年')
+    month = models.IntegerField('月')
+    is_open = models.BooleanField('開放中', default=True)
+    note = models.CharField('備註', max_length=100, blank=True)
+    opened_by = models.ForeignKey(User, on_delete=models.SET_NULL, null=True, blank=True,
+                                  verbose_name='開放者')
+    opened_at = models.DateTimeField('開放時間', auto_now_add=True)
+    closed_at = models.DateTimeField('關閉時間', null=True, blank=True)
+
+    class Meta:
+        verbose_name = '補申請窗口'
+        verbose_name_plural = '補申請窗口'
+        unique_together = [['year', 'month']]
+        ordering = ['-year', '-month']
+
+    def __str__(self):
+        state = '開放中' if self.is_open else '已關閉'
+        return f"{self.year}/{self.month:02d} 補申請（{state}）"
+
+
 class ShiftOverride(models.Model):
     """當日班別：某天排的上下班時間與員工預設不同（例如只排半天）。
 
