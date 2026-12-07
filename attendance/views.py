@@ -2,7 +2,7 @@ from django.http import HttpResponse
 from django.views.decorators.csrf import csrf_exempt
 from django.conf import settings
 from django.shortcuts import get_object_or_404
-from . import line_leave
+from . import line_leave, line_overtime
 from .models import DeliveryTask, AttendanceRecord, LeaveRequest
 from django.utils import timezone
 from django.core.cache import cache
@@ -97,6 +97,13 @@ def _welcome_flex():
                             "contents": [
                                 {"type": "text", "text": "請假", "flex": 5, "size": "sm", "color": "#333333"},
                                 {"type": "text", "text": "選日期、時數與假別", "flex": 8, "size": "sm", "color": "#888888", "wrap": True}
+                            ]
+                        },
+                        {
+                            "type": "box", "layout": "horizontal",
+                            "contents": [
+                                {"type": "text", "text": "加班", "flex": 5, "size": "sm", "color": "#333333"},
+                                {"type": "text", "text": "申請加班，時數由打卡計算", "flex": 8, "size": "sm", "color": "#888888", "wrap": True}
                             ]
                         },
                         {
@@ -220,6 +227,32 @@ def handle_postback(event):
     params = dict(p.split('=') for p in data.split('&'))
     action = params.get('action')
 
+    if action in ('ot_approve', 'ot_deny'):
+        from .models import OvertimeRequest
+        approved = action == 'ot_approve'
+        try:
+            req = OvertimeRequest.objects.select_related('employee__user').get(
+                pk=params.get('pk'))
+            emp_name = req.employee.user.get_full_name() or req.employee.user.username
+            if req.status == OvertimeRequest.STATUS_PENDING:
+                req.status = (OvertimeRequest.STATUS_APPROVED if approved
+                              else OvertimeRequest.STATUS_DENIED)
+                req.processed_at = timezone.now()
+                req.save(update_fields=['status', 'processed_at'])
+                line_overtime.notify_employee(req, approved)
+                verb = '已核准' if approved else '已拒絕'
+                reply_msg = TextMessage(
+                    text=f'{verb} {emp_name} {req.date} 的加班 {req.hm}')
+            else:
+                reply_msg = TextMessage(text='⚠️ 此加班申請已處理過了')
+        except OvertimeRequest.DoesNotExist:
+            reply_msg = TextMessage(text='⚠️ 找不到此加班申請')
+        with ApiClient(configuration) as api_client:
+            MessagingApi(api_client).reply_message(ReplyMessageRequest(
+                reply_token=event.reply_token, messages=[reply_msg]
+            ))
+        return
+
     if action in ('leave_approve', 'leave_deny'):
         approved = action == 'leave_approve'
         request_pk = params.get('request_pk')
@@ -264,10 +297,13 @@ def handle_postback(event):
         except Employee.DoesNotExist:
             return
 
-        # 排休／請假流程（全部用按鈕，不用打字）
-        if action.startswith('lv_'):
+        # 排休／請假／加班流程（全部用按鈕，不用打字）
+        if action.startswith('lv_') or action.startswith('ot_'):
+            # ot_approve / ot_deny 是老闆端，上面已處理並 return
             postback_params = getattr(event.postback, 'params', None) or {}
-            messages = line_leave.handle_postback(
+            handler_fn = (line_leave.handle_postback if action.startswith('lv_')
+                          else line_overtime.handle_postback)
+            messages = handler_fn(
                 employee, line_user_id, action, params, postback_params
             )
             if messages:
@@ -632,6 +668,8 @@ def _process_message(text, line_user_id):
             return line_leave.start_leave(line_user_id)
         elif text == '休假':
             return line_leave.menu_message()
+        elif text == '加班':
+            return line_overtime.start(employee, line_user_id)
         elif text == '說明':
             return [FlexMessage(
                 alt_text='功能說明',

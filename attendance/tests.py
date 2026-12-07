@@ -2817,3 +2817,122 @@ class OvertimeFilingWindowTest(TestCase):
         self.OvertimeRequest.objects.create(
             employee=self.emp, date=d, detected_minutes=120, minutes=120)
         self.assertEqual(overtime.filable_days(self.emp, self.today), [])
+
+
+class LineOvertimeFlowTest(TestCase):
+    """LINE 加班申請：系統算好時數，員工按確認"""
+
+    def setUp(self):
+        from datetime import time as _time
+        from attendance.models import OvertimeRequest
+        cache.clear()
+        self.OvertimeRequest = OvertimeRequest
+        self.emp = Employee.objects.create(
+            user=User.objects.create_user(username='lo1', password='x',
+                                          first_name='林', last_name='加'),
+            employee_id='LO1', department='外送',
+            employment_type='hourly', hourly_rate=200,
+            work_start_time=_time(9, 0), work_end_time=_time(18, 0),
+            work_days='0,1,2,3,4,5', line_user_id='U_ot')
+        self.uid = 'U_ot'
+        self.today = timezone.localdate()
+        self.d = self.today - timedelta(days=1)
+        while self.d.weekday() >= 5:
+            self.d -= timedelta(days=1)
+
+    def _punch(self, out_hm=(19, 0)):
+        for kind, hm in (('clock_in', (9, 0)), ('clock_out', out_hm)):
+            AttendanceRecord.objects.create(
+                employee=self.emp, record_type=kind,
+                timestamp=timezone.make_aware(
+                    datetime(self.d.year, self.d.month, self.d.day, *hm)),
+                latitude=0, longitude=0, is_valid=True, distance_meters=0)
+
+    def _pb(self, action, params=None):
+        from attendance import line_overtime
+        return line_overtime.handle_postback(
+            self.emp, self.uid, action, params or {}, {})
+
+    @override_settings(OVERTIME_SELF_FILING_DAYS=7)
+    def test_full_flow_creates_request(self):
+        from attendance import line_overtime
+        self._punch()
+        msgs = line_overtime.start(self.emp, self.uid)
+        self.assertTrue(msgs)
+        self._pb('ot_pick', {'date': str(self.d)})
+        self._pb('ot_submit')
+
+        req = self.OvertimeRequest.objects.get(employee=self.emp)
+        self.assertEqual(req.date, self.d)
+        self.assertEqual(req.detected_minutes, 120)
+        self.assertEqual(req.minutes, 120)
+        self.assertEqual(req.status, self.OvertimeRequest.STATUS_PENDING)
+        self.assertEqual(req.source, 'line')
+
+    @override_settings(OVERTIME_SELF_FILING_DAYS=7)
+    def test_no_overtime_days_explains_why(self):
+        from attendance import line_overtime
+        msgs = line_overtime.start(self.emp, self.uid)
+        self.assertEqual(len(msgs), 1)
+        self.assertIn('沒有加班紀錄', msgs[0].text)
+
+    @override_settings(OVERTIME_SELF_FILING_DAYS=7)
+    def test_cannot_file_twice(self):
+        from attendance import line_overtime
+        self._punch()
+        line_overtime.start(self.emp, self.uid)
+        self._pb('ot_pick', {'date': str(self.d)})
+        self._pb('ot_submit')
+        # 再跑一次：那天已經不在可申請清單裡
+        msgs = line_overtime.start(self.emp, self.uid)
+        self.assertIn('申請過了', msgs[0].text)
+        self.assertEqual(self.OvertimeRequest.objects.count(), 1)
+
+    @override_settings(OVERTIME_SELF_FILING_DAYS=7)
+    def test_submit_recomputes_from_punches(self):
+        """草稿放久了打卡被改過 → 以送出當下重算，不用舊數字"""
+        from attendance import line_overtime
+        self._punch()
+        line_overtime.start(self.emp, self.uid)
+        self._pb('ot_pick', {'date': str(self.d)})
+        # 老闆把下班卡改早了
+        rec = AttendanceRecord.objects.get(employee=self.emp, record_type='clock_out')
+        rec.timestamp = timezone.make_aware(
+            datetime(self.d.year, self.d.month, self.d.day, 18, 30))
+        rec.save()
+        self._pb('ot_submit')
+        # 9:00–18:30 = 570 分，超過 8 小時的部分是 90 分（不是草稿裡的 120）
+        self.assertEqual(self.OvertimeRequest.objects.get().detected_minutes, 90)
+
+    def test_out_of_range_day_is_rejected_on_submit(self):
+        from attendance import line_overtime
+        old = self.today - timedelta(days=40)
+        line_ui_draft = {'date': str(old), 'cls': '平日', 'minutes': 60, 'hm': '1小時'}
+        from attendance import line_ui
+        line_ui.set_draft('ot', self.uid, line_ui_draft)
+        msgs = self._pb('ot_submit')
+        self.assertIn('無法申請', msgs[0].text)
+        self.assertFalse(self.OvertimeRequest.objects.exists())
+
+    def test_expired_draft(self):
+        msgs = self._pb('ot_pick', {'date': str(self.d)})
+        self.assertIn('逾時', msgs[0].text)
+
+    def test_cancel_clears_draft(self):
+        from attendance import line_overtime, line_ui
+        self._punch()
+        line_overtime.start(self.emp, self.uid)
+        self._pb('ot_cancel')
+        self.assertIsNone(line_ui.get_draft('ot', self.uid))
+
+    def test_non_overtime_action_passes_through(self):
+        self.assertIsNone(self._pb('lv_start'))
+
+    @override_settings(OVERTIME_SELF_FILING_DAYS=7)
+    def test_text_entry(self):
+        from attendance.views import _process_message
+        self._punch()
+        msgs = _process_message('加班', self.uid)
+        self.assertTrue(msgs)
+        from attendance import line_ui
+        self.assertIsNotNone(line_ui.get_draft('ot', self.uid))
