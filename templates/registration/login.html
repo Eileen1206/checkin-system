@@ -12,8 +12,8 @@
     <style>
         :root {
             --void:  #08090A;
-            --line:  rgba(255, 255, 255, 0.14);
-            --dim:   rgba(255, 255, 255, 0.46);
+            --line:  rgba(255, 255, 255, 0.2);
+            --dim:   rgba(255, 255, 255, 0.54);
             --amber: #E8C86A;
             --rust:  #D98A7B;
         }
@@ -33,81 +33,42 @@
             overflow: hidden;
         }
 
-        /* ============ 背景：用漸層疊出車身鈑件 ============ */
+        /* ============ 背景 ============ */
 
-        .scene { position: fixed; inset: 0; overflow: hidden; }
+        .scene { position: fixed; inset: 0; overflow: hidden; background: var(--void); }
 
-        /* 右上的光源：鈑件受光的那一面。不用 clip-path，邊界要是軟的才像金屬 */
-        .sheen {
-            position: absolute;
-            inset: -25% -20% auto auto;
-            width: 118%; height: 110%;
-            background: radial-gradient(54% 42% at 76% 18%,
-                        rgba(196,204,210,0.92) 0%,
-                        rgba(126,134,140,0.52) 26%,
-                        rgba(44,49,53,0.26) 54%,
-                        rgba(16,18,20,0.10) 72%,
-                        transparent 86%);
-        }
-        /* 第二個弱光源在右下，免得整個左下半邊死黑 */
-        .sheen.low {
-            inset: auto -28% -34% auto;
-            width: 86%; height: 78%;
-            background: radial-gradient(50% 44% at 74% 70%,
-                        rgba(120,128,134,0.30) 0%,
-                        rgba(40,44,48,0.16) 42%,
-                        transparent 74%);
+        .shot {
+            position: absolute; inset: 0;
+            width: 100%; height: 100%;
+            object-fit: cover;
+            object-position: center;
         }
 
-        /* 車身折線：一道亮邊，下緣帶陰影才會是「折角」而不是「刮痕」 */
-        .crease {
-            position: absolute;
-            top: 23%; left: 30%;
-            width: 92%; height: 2px;
-            transform: rotate(-21deg);
-            transform-origin: left center;
-            background: linear-gradient(90deg,
-                        transparent 0%, rgba(255,255,255,0.88) 34%,
-                        rgba(255,255,255,0.30) 68%, transparent 96%);
+        /* 壓光：左邊壓到夠暗，表單才讀得清楚；右邊留給車身 */
+        .scrim {
+            position: absolute; inset: 0;
+            background: linear-gradient(96deg,
+                        rgba(8,9,10,0.94) 0%,
+                        rgba(8,9,10,0.89) 17%,
+                        rgba(8,9,10,0.74) 29%,
+                        rgba(8,9,10,0.48) 40%,
+                        rgba(8,9,10,0.24) 52%,
+                        rgba(8,9,10,0.10) 68%,
+                        rgba(8,9,10,0.14) 84%,
+                        rgba(8,9,10,0.40) 100%);
         }
-        .crease::after {
-            content: '';
-            position: absolute;
-            top: 2px; left: 0; right: 0;
-            height: 90px;
-            background: linear-gradient(180deg, rgba(0,0,0,0.60), transparent);
-        }
-        /* 下方較遠的一道，壓在表單之下、顆粒之上 */
-        .crease.far {
-            top: 78%; left: 44%;
-            width: 76%; height: 1px;
-            transform: rotate(-17deg);
-            background: linear-gradient(90deg,
-                        transparent 0%, rgba(255,255,255,0.34) 40%, transparent 88%);
-        }
-        .crease.far::after { height: 48px; background: linear-gradient(180deg, rgba(0,0,0,0.45), transparent); }
-
-        /* 左下的輪拱陰影：整塊吃掉亮度 */
-        .arch {
-            position: absolute;
-            left: -20%; bottom: -36%;
-            width: 80%; height: 98%;
-            border-radius: 50%;
-            background: radial-gradient(closest-side,
-                        #000 0%, #000 54%, rgba(0,0,0,0.5) 78%, transparent 100%);
-        }
-        /* 顆粒：避免大面積漸層出現色帶，也補一點底片感 */
+        /* 顆粒：壓光後的大面積暗部容易出現色帶 */
         .grain {
             position: absolute; inset: 0;
-            opacity: 0.38;
+            opacity: 0.26;
             mix-blend-mode: overlay;
             background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='160' height='160'%3E%3Cfilter id='n'%3E%3CfeTurbulence type='fractalNoise' baseFrequency='0.9' numOctaves='3'/%3E%3C/filter%3E%3Crect width='160' height='160' filter='url(%23n)' opacity='0.5'/%3E%3C/svg%3E");
         }
-        /* 暗角：把視線收回中央 */
+        /* 暗角 */
         .vignette {
             position: absolute; inset: 0;
-            background: radial-gradient(130% 92% at 50% 46%,
-                        transparent 22%, rgba(8,9,10,0.64) 66%, var(--void) 100%);
+            background: radial-gradient(118% 100% at 42% 50%,
+                        transparent 34%, rgba(8,9,10,0.42) 74%, rgba(8,9,10,0.78) 100%);
         }
 
         /* ============ 內容 ============ */
@@ -117,8 +78,9 @@
             height: 100%;
             display: flex;
             align-items: center;
-            justify-content: center;
+            justify-content: flex-start;
             padding: 40px 24px 76px;
+            padding-left: clamp(24px, 9vw, 150px);
             overflow-y: auto;
         }
 
@@ -229,12 +191,27 @@
         }
         .colophon span:last-child { text-align: right; }
 
-        @media (max-width: 560px) {
+        @media (max-width: 700px) {
+            .shell { justify-content: center; padding-left: 24px; }
+            /* 直幅時表單會正好壓在白色車身上，字一定讀不到。
+               改成照片只佔上半、下半讓它化進純黑，表單站在黑底上。 */
+            .shot {
+                height: 54%; bottom: auto;
+                object-position: 58% 30%;
+            }
+            .scrim {
+                background: linear-gradient(180deg,
+                            rgba(8,9,10,0.30) 0%,
+                            rgba(8,9,10,0.22) 16%,
+                            rgba(8,9,10,0.52) 32%,
+                            rgba(8,9,10,0.90) 46%,
+                            var(--void) 55%,
+                            var(--void) 100%);
+            }
+            .vignette { background: radial-gradient(118% 56% at 50% 22%,
+                        transparent 36%, rgba(8,9,10,0.40) 82%, rgba(8,9,10,0.66) 100%); }
+            .shell { align-items: flex-end; padding-bottom: 92px; }
             .colophon span:nth-child(2) { display: none; }
-            .sheen { inset: -18% -40% auto auto; width: 165%; }
-            .arch  { left: -44%; width: 128%; }
-            .crease { top: 17%; left: 6%; width: 130%; }
-            .crease.far { display: none; }
         }
 
         @media (prefers-reduced-motion: reduce) {
@@ -245,11 +222,12 @@
 <body>
 
 <div class="scene" aria-hidden="true">
-    <div class="sheen"></div>
-    <div class="sheen low"></div>
-    <div class="crease"></div>
-    <div class="crease far"></div>
-    <div class="arch"></div>
+    <picture>
+        <source media="(max-width: 700px)" srcset="{% static 'img/car-tall.webp' %}">
+        <img class="shot" src="{% static 'img/car-wide.webp' %}" alt=""
+             fetchpriority="high" decoding="async">
+    </picture>
+    <div class="scrim"></div>
     <div class="grain"></div>
     <div class="vignette"></div>
 </div>

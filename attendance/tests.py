@@ -3129,6 +3129,9 @@ class LoginPageTest(TestCase):
         self.assertContains(resp, 'aria-label="ZX"')      # 內嵌的 ZX 字標
         self.assertContains(resp, 'img/zx.svg')           # favicon
         self.assertContains(resp, '政旭汽車材料行')
+        # 背景照片：桌機橫幅、手機直幅各一張
+        self.assertContains(resp, 'img/car-wide.webp')
+        self.assertContains(resp, 'img/car-tall.webp')
 
     def test_timeout_notice_only_shows_with_the_flag(self):
         self.assertNotContains(self.client.get('/accounts/login/'), '已自動登出')
