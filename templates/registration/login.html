@@ -1,59 +1,223 @@
-<!DOCTYPE html>
+{% load static %}<!DOCTYPE html>
 <html lang="zh-Hant">
 <head>
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
-    <title>登入 - 政旭汽車材料行</title>
-    <script src="https://cdn.tailwindcss.com"></script>
+    <title>登入 — 政旭汽車材料行</title>
+    <link rel="preconnect" href="https://fonts.googleapis.com">
+    <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+    <link href="https://fonts.googleapis.com/css2?family=DotGothic16&display=swap" rel="stylesheet">
     <style>
-        body { font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif; }
+        :root {
+            --ink:        #2F3B2F;
+            --sage:       #5E6E5E;
+            --sage-light: #BECEBE;
+            --cream:      #F5F0E8;
+            --cream-dark: #E6DFD2;
+            --amber-bg:   #FBF3D8;
+            --amber-line: #E0C64F;
+            --amber-ink:  #7A5E12;
+            --red-bg:     #F6E4E0;
+            --red-line:   #E7C7C0;
+            --red-ink:    #7A2A20;
+        }
+
+        * { box-sizing: border-box; }
+
+        body {
+            margin: 0;
+            min-height: 100vh;
+            background: var(--cream);
+            color: var(--ink);
+            /* 像素字體只有日文字庫，缺字會自動退回黑體，不會變成空白 */
+            font-family: 'DotGothic16', -apple-system, BlinkMacSystemFont,
+                         'Noto Sans TC', 'PingFang TC', 'Microsoft JhengHei', sans-serif;
+            display: flex;
+            flex-direction: column;
+        }
+
+        /* 所有像素圖都要硬邊，不能被瀏覽器補間糊掉 */
+        img.px { image-rendering: pixelated; display: block; }
+
+        /* --- 頁首 --- */
+        header {
+            border-bottom: 3px solid var(--ink);
+            background: #fff;
+            padding: 14px 20px;
+            display: flex;
+            align-items: center;
+            gap: 10px;
+        }
+        header img { width: 52px; }
+        header .name { font-size: 17px; letter-spacing: 0.1em; }
+
+        /* --- 版面 --- */
+        .stage {
+            flex: 1;
+            display: flex;
+            align-items: center;
+            justify-content: center;
+            padding: 48px 20px 64px;
+            position: relative;
+            overflow: hidden;
+        }
+
+        /* --- 兩側的車標（純裝飾） --- */
+        .marks {
+            position: absolute;
+            inset: 0;
+            pointer-events: none;
+            display: none;
+        }
+        @media (min-width: 1024px) { .marks { display: block; } }
+        .marks img {
+            position: absolute;
+            top: 50%;              /* 一律以卡片的垂直中心為基準，視窗再高也不會飄走 */
+            opacity: 0.6;
+        }
+        .marks img.near { opacity: 0.85; }
+        .marks img.far  { opacity: 0.34; }
+
+        /* --- 登入卡 --- */
+        .card {
+            position: relative;
+            width: 100%;
+            max-width: 390px;
+            background: #fff;
+            border: 3px solid var(--ink);
+            box-shadow: 7px 7px 0 var(--cream-dark);
+            padding: 30px 28px 26px;
+        }
+        h1 {
+            margin: 0 0 24px;
+            font-size: 22px;
+            text-align: center;
+            letter-spacing: 0.22em;
+            text-indent: 0.22em;   /* 補掉字距在最後一字多出來的空白 */
+        }
+
+        /* --- 提示訊息 --- */
+        .note {
+            border: 2px solid;
+            padding: 10px 12px;
+            font-size: 13px;
+            line-height: 1.75;
+            margin-bottom: 18px;
+        }
+        .note.timeout { background: var(--amber-bg); border-color: var(--amber-line); color: var(--amber-ink); }
+        .note.error   { background: var(--red-bg);   border-color: var(--red-line);   color: var(--red-ink); }
+
+        /* --- 表單 --- */
+        label {
+            display: block;
+            font-size: 13.5px;
+            letter-spacing: 0.1em;
+            margin-bottom: 6px;
+        }
+        input {
+            width: 100%;
+            padding: 11px 12px;
+            font: inherit;
+            font-size: 15px;
+            color: var(--ink);
+            background: var(--cream);
+            border: 2px solid var(--ink);
+            border-radius: 0;
+            outline: none;
+        }
+        input:focus {
+            background: #fff;
+            box-shadow: inset 0 0 0 2px var(--sage-light);
+        }
+        .field { margin-bottom: 16px; }
+
+        button {
+            width: 100%;
+            margin-top: 8px;
+            padding: 12px;
+            font: inherit;
+            font-size: 17px;
+            letter-spacing: 0.3em;
+            text-indent: 0.3em;
+            color: #fff;
+            background: var(--sage);
+            border: 3px solid var(--ink);
+            border-radius: 0;
+            box-shadow: 4px 4px 0 var(--ink);
+            cursor: pointer;
+        }
+        button:hover { background: var(--ink); }
+        /* 按下去真的會沉下去，像實體按鍵 */
+        button:active {
+            transform: translate(4px, 4px);
+            box-shadow: 0 0 0 var(--ink);
+        }
+
+        footer {
+            text-align: center;
+            font-size: 12.5px;
+            letter-spacing: 0.12em;
+            color: var(--sage);
+            padding-bottom: 22px;
+        }
+
+        /* 跟著系統的「減少動態效果」設定走 */
+        @media (prefers-reduced-motion: reduce) {
+            button:active { transform: none; }
+        }
     </style>
 </head>
-<body class="bg-[#F5F0E8] min-h-screen flex items-center justify-center">
+<body>
 
-<div class="w-full max-w-sm">
+<header>
+    <img class="px" src="{% static 'img/marks/car.svg' %}" alt="">
+    <span class="name">政旭汽車材料行</span>
+</header>
 
-    <!-- Logo / 標題 -->
-    <div class="text-center mb-8">
-        <div class="text-4xl mb-3">🏢</div>
-        <h1 class="text-xl font-bold text-gray-800">政旭汽車材料行</h1>
-        <p class="text-sm text-gray-400 mt-1">管理後台</p>
+<div class="stage">
+
+    <!-- 兩側的像素車標 -->
+    <div class="marks" aria-hidden="true">
+        <img class="px"      src="{% static 'img/marks/nissan.svg' %}"     alt="" style="width:66px; left:15%; margin-top:-172px;">
+        <img class="px near" src="{% static 'img/marks/toyota.svg' %}"     alt="" style="width:88px; left:3%;  margin-top:-118px;">
+        <img class="px"      src="{% static 'img/marks/mitsubishi.svg' %}" alt="" style="width:60px; left:8%;  margin-top:34px;">
+        <img class="px far"  src="{% static 'img/marks/mazda.svg' %}"      alt="" style="width:54px; left:20%; margin-top:96px;">
+
+        <img class="px"      src="{% static 'img/marks/benz.svg' %}"       alt="" style="width:66px; right:15%; margin-top:-178px;">
+        <img class="px near" src="{% static 'img/marks/bmw.svg' %}"        alt="" style="width:88px; right:3%;  margin-top:-96px;">
+        <img class="px"      src="{% static 'img/marks/honda.svg' %}"      alt="" style="width:60px; right:7%;  margin-top:48px;">
+        <img class="px far"  src="{% static 'img/marks/vw.svg' %}"         alt="" style="width:54px; right:19%; margin-top:112px;">
     </div>
 
-    <!-- 登入卡片 -->
-    <div class="bg-white rounded-2xl shadow-sm border border-gray-100 p-8">
+    <main class="card">
+        <h1>登入</h1>
 
         {% if request.GET.timeout %}
-        <div class="mb-4 px-4 py-3 bg-[#FBF3D8] border border-[#E0C64F] rounded-xl text-sm text-[#7A5E12]">
-            閒置過久，已自動登出，請重新登入。
-        </div>
+        <div class="note timeout">閒置超過 {{ idle_minutes }} 分鐘，已自動登出，請重新登入。</div>
         {% endif %}
 
         {% if form.errors %}
-        <div class="mb-4 px-4 py-3 bg-red-50 border border-red-200 rounded-xl text-sm text-red-600">
-            帳號或密碼錯誤，請重試。
-        </div>
+        <div class="note error">帳號或密碼錯誤，請重試。</div>
         {% endif %}
 
-        <form method="post" class="space-y-4">
+        <form method="post">
             {% csrf_token %}
-            <div>
-                <label class="block text-sm font-medium text-gray-700 mb-1.5">帳號</label>
-                <input type="text" name="username" autofocus
-                    class="w-full px-3 py-2.5 border border-gray-200 rounded-xl text-sm focus:outline-none focus:ring-2 focus:ring-gray-300">
+            <div class="field">
+                <label for="id_username">帳號</label>
+                <input type="text" name="username" id="id_username"
+                       autocomplete="username" autocapitalize="off" autofocus>
             </div>
-            <div>
-                <label class="block text-sm font-medium text-gray-700 mb-1.5">密碼</label>
-                <input type="password" name="password"
-                    class="w-full px-3 py-2.5 border border-gray-200 rounded-xl text-sm focus:outline-none focus:ring-2 focus:ring-gray-300">
+            <div class="field">
+                <label for="id_password">密碼</label>
+                <input type="password" name="password" id="id_password"
+                       autocomplete="current-password">
             </div>
-            <button type="submit"
-                class="w-full py-2.5 bg-gray-900 text-white rounded-xl text-sm font-medium hover:bg-gray-700 transition-colors mt-2">
-                登入
-            </button>
+            <button type="submit">登入</button>
         </form>
-    </div>
+    </main>
 </div>
+
+<footer>管理後台</footer>
 
 </body>
 </html>

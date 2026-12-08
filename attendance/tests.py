@@ -2560,7 +2560,7 @@ class IdleSessionTimeoutTest(TestCase):
     def test_login_page_shows_timeout_notice(self):
         self.client.logout()
         resp = self.client.get('/accounts/login/?timeout=1')
-        self.assertIn('閒置過久', resp.content.decode())
+        self.assertIn('已自動登出', resp.content.decode())
         resp = self.client.get('/accounts/login/')
         self.assertNotIn('閒置過久', resp.content.decode())
 
@@ -3105,3 +3105,51 @@ class OvertimeManagerViewTest(TestCase):
                                 {'year': 2026, 'month': 11})
         self.assertNotEqual(resp.status_code, 302)
         self.assertEqual(self.Window.objects.count(), 0)
+
+
+class LoginPageTest(TestCase):
+    """登入頁：改版後表單仍要能用"""
+
+    def setUp(self):
+        cache.clear()
+        User.objects.create_user(username='boss_login', password='pass12345',
+                                 is_staff=True, is_superuser=True)
+
+    def test_page_renders(self):
+        resp = self.client.get('/accounts/login/')
+        self.assertEqual(resp.status_code, 200)
+        self.assertTemplateUsed(resp, 'registration/login.html')
+        # 欄位名稱是 Django AuthenticationForm 認的那兩個，改版不能動到
+        self.assertContains(resp, 'name="username"')
+        self.assertContains(resp, 'name="password"')
+        self.assertContains(resp, 'csrfmiddlewaretoken')
+
+    def test_pixel_marks_are_wired_up(self):
+        resp = self.client.get('/accounts/login/')
+        for name in ('car', 'toyota', 'bmw', 'honda', 'mitsubishi'):
+            self.assertContains(resp, f'img/marks/{name}.svg')
+
+    def test_timeout_notice_only_shows_with_the_flag(self):
+        self.assertNotContains(self.client.get('/accounts/login/'), '已自動登出')
+        self.assertContains(self.client.get('/accounts/login/?timeout=1'), '已自動登出')
+
+    def test_timeout_notice_quotes_the_configured_limit(self):
+        # 文案裡的分鐘數是從 ADMIN_SESSION_IDLE_SECONDS 算的，改設定不會說謊
+        from django.conf import settings as _s
+        minutes = _s.ADMIN_SESSION_IDLE_SECONDS // 60
+        resp = self.client.get('/accounts/login/?timeout=1')
+        self.assertContains(resp, f'閒置超過 {minutes} 分鐘')
+        self.assertEqual(resp.context['idle_minutes'], minutes)
+
+    def test_valid_credentials_log_in(self):
+        resp = self.client.post('/accounts/login/',
+                                {'username': 'boss_login', 'password': 'pass12345'})
+        self.assertEqual(resp.status_code, 302)
+        self.assertEqual(resp['Location'], '/dashboard/')
+        self.assertEqual(self.client.get('/dashboard/').status_code, 200)
+
+    def test_bad_credentials_show_the_error(self):
+        resp = self.client.post('/accounts/login/',
+                                {'username': 'boss_login', 'password': 'nope'})
+        self.assertEqual(resp.status_code, 200)
+        self.assertContains(resp, '帳號或密碼錯誤')

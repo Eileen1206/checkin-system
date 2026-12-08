@@ -1,4 +1,6 @@
+from django.conf import settings
 from django.contrib import admin
+from django.contrib.auth.views import LoginView
 from django.urls import path, include
 from django.views.generic import RedirectView
 from attendance import liff_views
@@ -6,8 +8,15 @@ from attendance import liff_views
 handler404 = 'django.views.defaults.page_not_found'
 handler500 = 'django.views.defaults.server_error'
 
+# 逾時提示要講出實際幾分鐘，所以把設定值餵給樣板，改設定時文案才不會說謊
+_idle_minutes = max(getattr(settings, 'ADMIN_SESSION_IDLE_SECONDS', 1800) // 60, 1)
+
 urlpatterns = [
     path('admin/', admin.site.urls),
+    # 擺在 auth.urls 之前蓋掉內建的 login，名稱仍是 'login'
+    path('accounts/login/',
+         LoginView.as_view(extra_context={'idle_minutes': _idle_minutes}),
+         name='login'),
     path('accounts/', include('django.contrib.auth.urls')),
     path('attendance/', include('attendance.urls', namespace='attendance')),
     path('reports/', include('reports.urls', namespace='reports')),
