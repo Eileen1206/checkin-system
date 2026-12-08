@@ -3,194 +3,269 @@
 <head>
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <meta name="theme-color" content="#08090A">
     <title>登入 — 政旭汽車材料行</title>
+    <link rel="icon" href="{% static 'img/zx.svg' %}" type="image/svg+xml">
     <link rel="preconnect" href="https://fonts.googleapis.com">
     <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
-    <link href="https://fonts.googleapis.com/css2?family=DotGothic16&display=swap" rel="stylesheet">
+    <link href="https://fonts.googleapis.com/css2?family=Noto+Sans+TC:wght@200;300;400&display=swap" rel="stylesheet">
     <style>
         :root {
-            --ink:        #2F3B2F;
-            --sage:       #5E6E5E;
-            --sage-light: #BECEBE;
-            --cream:      #F5F0E8;
-            --cream-dark: #E6DFD2;
-            --amber-bg:   #FBF3D8;
-            --amber-line: #E0C64F;
-            --amber-ink:  #7A5E12;
-            --red-bg:     #F6E4E0;
-            --red-line:   #E7C7C0;
-            --red-ink:    #7A2A20;
+            --void:  #08090A;
+            --line:  rgba(255, 255, 255, 0.14);
+            --dim:   rgba(255, 255, 255, 0.46);
+            --amber: #E8C86A;
+            --rust:  #D98A7B;
         }
 
         * { box-sizing: border-box; }
 
+        html, body { height: 100%; }
+
         body {
             margin: 0;
-            min-height: 100vh;
-            background: var(--cream);
-            color: var(--ink);
-            /* 像素字體只有日文字庫，缺字會自動退回黑體，不會變成空白 */
-            font-family: 'DotGothic16', -apple-system, BlinkMacSystemFont,
-                         'Noto Sans TC', 'PingFang TC', 'Microsoft JhengHei', sans-serif;
-            display: flex;
-            flex-direction: column;
-        }
-
-        /* 所有像素圖都要硬邊，不能被瀏覽器補間糊掉 */
-        img.px { image-rendering: pixelated; display: block; }
-
-        /* --- 頁首 --- */
-        header {
-            border-bottom: 3px solid var(--ink);
-            background: #fff;
-            padding: 14px 20px;
-            display: flex;
-            align-items: center;
-            gap: 10px;
-        }
-        header img { width: 52px; }
-        header .name { font-size: 17px; letter-spacing: 0.1em; }
-
-        /* --- 版面 --- */
-        .stage {
-            flex: 1;
-            display: flex;
-            align-items: center;
-            justify-content: center;
-            padding: 48px 20px 64px;
-            position: relative;
+            background: var(--void);
+            color: #fff;
+            font-family: 'Noto Sans TC', -apple-system, BlinkMacSystemFont,
+                         'PingFang TC', 'Microsoft JhengHei', sans-serif;
+            font-weight: 300;
+            -webkit-font-smoothing: antialiased;
             overflow: hidden;
         }
 
-        /* --- 兩側的車標（純裝飾） --- */
-        .marks {
-            position: absolute;
-            inset: 0;
-            pointer-events: none;
-            display: none;
-        }
-        @media (min-width: 1024px) { .marks { display: block; } }
-        .marks img {
-            position: absolute;
-            top: 50%;              /* 一律以卡片的垂直中心為基準，視窗再高也不會飄走 */
-            opacity: 0.6;
-        }
-        .marks img.near { opacity: 0.85; }
-        .marks img.far  { opacity: 0.34; }
+        /* ============ 背景：用漸層疊出車身鈑件 ============ */
 
-        /* --- 登入卡 --- */
-        .card {
-            position: relative;
-            width: 100%;
-            max-width: 390px;
-            background: #fff;
-            border: 3px solid var(--ink);
-            box-shadow: 7px 7px 0 var(--cream-dark);
-            padding: 30px 28px 26px;
+        .scene { position: fixed; inset: 0; overflow: hidden; }
+
+        /* 右上的光源：鈑件受光的那一面。不用 clip-path，邊界要是軟的才像金屬 */
+        .sheen {
+            position: absolute;
+            inset: -25% -20% auto auto;
+            width: 118%; height: 110%;
+            background: radial-gradient(54% 42% at 76% 18%,
+                        rgba(196,204,210,0.92) 0%,
+                        rgba(126,134,140,0.52) 26%,
+                        rgba(44,49,53,0.26) 54%,
+                        rgba(16,18,20,0.10) 72%,
+                        transparent 86%);
         }
-        h1 {
-            margin: 0 0 24px;
-            font-size: 22px;
+        /* 第二個弱光源在右下，免得整個左下半邊死黑 */
+        .sheen.low {
+            inset: auto -28% -34% auto;
+            width: 86%; height: 78%;
+            background: radial-gradient(50% 44% at 74% 70%,
+                        rgba(120,128,134,0.30) 0%,
+                        rgba(40,44,48,0.16) 42%,
+                        transparent 74%);
+        }
+
+        /* 車身折線：一道亮邊，下緣帶陰影才會是「折角」而不是「刮痕」 */
+        .crease {
+            position: absolute;
+            top: 23%; left: 30%;
+            width: 92%; height: 2px;
+            transform: rotate(-21deg);
+            transform-origin: left center;
+            background: linear-gradient(90deg,
+                        transparent 0%, rgba(255,255,255,0.88) 34%,
+                        rgba(255,255,255,0.30) 68%, transparent 96%);
+        }
+        .crease::after {
+            content: '';
+            position: absolute;
+            top: 2px; left: 0; right: 0;
+            height: 90px;
+            background: linear-gradient(180deg, rgba(0,0,0,0.60), transparent);
+        }
+        /* 下方較遠的一道，壓在表單之下、顆粒之上 */
+        .crease.far {
+            top: 78%; left: 44%;
+            width: 76%; height: 1px;
+            transform: rotate(-17deg);
+            background: linear-gradient(90deg,
+                        transparent 0%, rgba(255,255,255,0.34) 40%, transparent 88%);
+        }
+        .crease.far::after { height: 48px; background: linear-gradient(180deg, rgba(0,0,0,0.45), transparent); }
+
+        /* 左下的輪拱陰影：整塊吃掉亮度 */
+        .arch {
+            position: absolute;
+            left: -20%; bottom: -36%;
+            width: 80%; height: 98%;
+            border-radius: 50%;
+            background: radial-gradient(closest-side,
+                        #000 0%, #000 54%, rgba(0,0,0,0.5) 78%, transparent 100%);
+        }
+        /* 顆粒：避免大面積漸層出現色帶，也補一點底片感 */
+        .grain {
+            position: absolute; inset: 0;
+            opacity: 0.38;
+            mix-blend-mode: overlay;
+            background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='160' height='160'%3E%3Cfilter id='n'%3E%3CfeTurbulence type='fractalNoise' baseFrequency='0.9' numOctaves='3'/%3E%3C/filter%3E%3Crect width='160' height='160' filter='url(%23n)' opacity='0.5'/%3E%3C/svg%3E");
+        }
+        /* 暗角：把視線收回中央 */
+        .vignette {
+            position: absolute; inset: 0;
+            background: radial-gradient(130% 92% at 50% 46%,
+                        transparent 22%, rgba(8,9,10,0.64) 66%, var(--void) 100%);
+        }
+
+        /* ============ 內容 ============ */
+
+        .shell {
+            position: relative;
+            height: 100%;
+            display: flex;
+            align-items: center;
+            justify-content: center;
+            padding: 40px 24px 76px;
+            overflow-y: auto;
+        }
+
+        .panel-box { width: 100%; max-width: 332px; }
+
+        /* --- 字標 --- */
+        .mark {
+            display: block;
+            width: 168px;
+            margin: 0 auto 20px;
+            color: #fff;
+        }
+        .mark svg { width: 100%; height: auto; display: block; }
+
+        .brand {
             text-align: center;
-            letter-spacing: 0.22em;
-            text-indent: 0.22em;   /* 補掉字距在最後一字多出來的空白 */
+            font-size: 11px;
+            font-weight: 300;
+            letter-spacing: 0.54em;
+            text-indent: 0.54em;   /* 補掉字距在最後一字多出來的空白 */
+            color: var(--dim);
+            margin: 0 0 46px;
         }
 
         /* --- 提示訊息 --- */
         .note {
-            border: 2px solid;
-            padding: 10px 12px;
-            font-size: 13px;
+            border-left: 2px solid;
+            padding: 10px 0 10px 13px;
+            font-size: 12.5px;
             line-height: 1.75;
-            margin-bottom: 18px;
+            letter-spacing: 0.04em;
+            margin-bottom: 28px;
+            color: rgba(255, 255, 255, 0.82);
         }
-        .note.timeout { background: var(--amber-bg); border-color: var(--amber-line); color: var(--amber-ink); }
-        .note.error   { background: var(--red-bg);   border-color: var(--red-line);   color: var(--red-ink); }
+        .note.timeout { border-color: var(--amber); }
+        .note.error   { border-color: var(--rust); }
 
         /* --- 表單 --- */
+        .field { margin-bottom: 20px; }
+
         label {
             display: block;
-            font-size: 13.5px;
-            letter-spacing: 0.1em;
-            margin-bottom: 6px;
+            font-size: 10.5px;
+            font-weight: 400;
+            letter-spacing: 0.3em;
+            text-indent: 0.3em;
+            color: var(--dim);
+            margin-bottom: 4px;
         }
+
         input {
             width: 100%;
-            padding: 11px 12px;
+            padding: 9px 2px 11px;
             font: inherit;
             font-size: 15px;
-            color: var(--ink);
-            background: var(--cream);
-            border: 2px solid var(--ink);
+            font-weight: 300;
+            letter-spacing: 0.05em;
+            color: #fff;
+            background: transparent;
+            border: 0;
+            border-bottom: 1px solid var(--line);
             border-radius: 0;
             outline: none;
+            transition: border-color 0.25s ease;
         }
-        input:focus {
-            background: #fff;
-            box-shadow: inset 0 0 0 2px var(--sage-light);
+        input:hover { border-bottom-color: rgba(255, 255, 255, 0.3); }
+        input:focus { border-bottom-color: #fff; }
+        /* 自動填入預設是藍底白字，用 inset shadow 蓋回深色 */
+        input:-webkit-autofill,
+        input:-webkit-autofill:focus {
+            -webkit-text-fill-color: #fff;
+            box-shadow: inset 0 0 0 100px #121416;
+            caret-color: #fff;
         }
-        .field { margin-bottom: 16px; }
 
         button {
             width: 100%;
-            margin-top: 8px;
-            padding: 12px;
+            margin-top: 14px;
+            padding: 14px;
             font: inherit;
-            font-size: 17px;
-            letter-spacing: 0.3em;
-            text-indent: 0.3em;
-            color: #fff;
-            background: var(--sage);
-            border: 3px solid var(--ink);
+            font-size: 12px;
+            font-weight: 400;
+            letter-spacing: 0.42em;
+            text-indent: 0.42em;
+            color: var(--void);
+            background: #fff;
+            border: 1px solid #fff;
             border-radius: 0;
-            box-shadow: 4px 4px 0 var(--ink);
             cursor: pointer;
+            transition: background-color 0.25s ease, color 0.25s ease;
         }
-        button:hover { background: var(--ink); }
-        /* 按下去真的會沉下去，像實體按鍵 */
-        button:active {
-            transform: translate(4px, 4px);
-            box-shadow: 0 0 0 var(--ink);
+        button:hover { background: transparent; color: #fff; }
+        button:focus-visible { outline: 1px solid #fff; outline-offset: 3px; }
+
+        /* --- 頁尾：三欄細字，像型錄的版權列 --- */
+        .colophon {
+            position: fixed;
+            left: 0; right: 0; bottom: 0;
+            display: flex;
+            justify-content: space-between;
+            gap: 12px;
+            padding: 0 26px 20px;
+            font-size: 9.5px;
+            font-weight: 300;
+            letter-spacing: 0.22em;
+            color: rgba(255, 255, 255, 0.26);
+            pointer-events: none;
+        }
+        .colophon span:last-child { text-align: right; }
+
+        @media (max-width: 560px) {
+            .colophon span:nth-child(2) { display: none; }
+            .sheen { inset: -18% -40% auto auto; width: 165%; }
+            .arch  { left: -44%; width: 128%; }
+            .crease { top: 17%; left: 6%; width: 130%; }
+            .crease.far { display: none; }
         }
 
-        footer {
-            text-align: center;
-            font-size: 12.5px;
-            letter-spacing: 0.12em;
-            color: var(--sage);
-            padding-bottom: 22px;
-        }
-
-        /* 跟著系統的「減少動態效果」設定走 */
         @media (prefers-reduced-motion: reduce) {
-            button:active { transform: none; }
+            input, button { transition: none; }
         }
     </style>
 </head>
 <body>
 
-<header>
-    <img class="px" src="{% static 'img/marks/car.svg' %}" alt="">
-    <span class="name">政旭汽車材料行</span>
-</header>
+<div class="scene" aria-hidden="true">
+    <div class="sheen"></div>
+    <div class="sheen low"></div>
+    <div class="crease"></div>
+    <div class="crease far"></div>
+    <div class="arch"></div>
+    <div class="grain"></div>
+    <div class="vignette"></div>
+</div>
 
-<div class="stage">
+<div class="shell">
+    <main class="panel-box">
 
-    <!-- 兩側的像素車標 -->
-    <div class="marks" aria-hidden="true">
-        <img class="px"      src="{% static 'img/marks/nissan.svg' %}"     alt="" style="width:66px; left:15%; margin-top:-172px;">
-        <img class="px near" src="{% static 'img/marks/toyota.svg' %}"     alt="" style="width:88px; left:3%;  margin-top:-118px;">
-        <img class="px"      src="{% static 'img/marks/mitsubishi.svg' %}" alt="" style="width:60px; left:8%;  margin-top:34px;">
-        <img class="px far"  src="{% static 'img/marks/mazda.svg' %}"      alt="" style="width:54px; left:20%; margin-top:96px;">
-
-        <img class="px"      src="{% static 'img/marks/benz.svg' %}"       alt="" style="width:66px; right:15%; margin-top:-178px;">
-        <img class="px near" src="{% static 'img/marks/bmw.svg' %}"        alt="" style="width:88px; right:3%;  margin-top:-96px;">
-        <img class="px"      src="{% static 'img/marks/honda.svg' %}"      alt="" style="width:60px; right:7%;  margin-top:48px;">
-        <img class="px far"  src="{% static 'img/marks/vw.svg' %}"         alt="" style="width:54px; right:19%; margin-top:112px;">
-    </div>
-
-    <main class="card">
-        <h1>登入</h1>
+        <span class="mark">
+            <svg viewBox="0 0 216 112" fill="none" stroke="currentColor" stroke-width="8"
+                 stroke-linecap="butt" stroke-linejoin="miter" role="img" aria-label="ZX">
+                <path d="M10 10 H112 L10 102 H96"/>
+                <path d="M86 102 L196 10"/>
+                <path d="M96 10 L206 102"/>
+            </svg>
+        </span>
+        <p class="brand">政旭汽車材料行</p>
 
         {% if request.GET.timeout %}
         <div class="note timeout">閒置超過 {{ idle_minutes }} 分鐘，已自動登出，請重新登入。</div>
@@ -217,7 +292,11 @@
     </main>
 </div>
 
-<footer>管理後台</footer>
+<div class="colophon" aria-hidden="true">
+    <span>管理後台</span>
+    <span>ZX AUTO PARTS</span>
+    <span>{% now "Y" %}</span>
+</div>
 
 </body>
 </html>

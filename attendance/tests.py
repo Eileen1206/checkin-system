@@ -3124,10 +3124,11 @@ class LoginPageTest(TestCase):
         self.assertContains(resp, 'name="password"')
         self.assertContains(resp, 'csrfmiddlewaretoken')
 
-    def test_pixel_marks_are_wired_up(self):
+    def test_branding_is_present(self):
         resp = self.client.get('/accounts/login/')
-        for name in ('car', 'toyota', 'bmw', 'honda', 'mitsubishi'):
-            self.assertContains(resp, f'img/marks/{name}.svg')
+        self.assertContains(resp, 'aria-label="ZX"')      # 內嵌的 ZX 字標
+        self.assertContains(resp, 'img/zx.svg')           # favicon
+        self.assertContains(resp, '政旭汽車材料行')
 
     def test_timeout_notice_only_shows_with_the_flag(self):
         self.assertNotContains(self.client.get('/accounts/login/'), '已自動登出')
