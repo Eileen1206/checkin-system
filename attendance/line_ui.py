@@ -62,6 +62,17 @@ def button(label, data, color=None, style='primary'):
     return btn
 
 
+def uri_button(label, uri, color=None, style='primary'):
+    """開啟網頁（LIFF）的按鈕。"""
+    btn = {
+        'type': 'button', 'height': 'sm', 'style': style,
+        'action': {'type': 'uri', 'label': label, 'uri': uri},
+    }
+    if color and style == 'primary':
+        btn['color'] = color
+    return btn
+
+
 def date_picker_button(label, data, color):
     """日期選擇器：員工用滾輪選日期，不用打字。"""
     today = timezone.localdate()

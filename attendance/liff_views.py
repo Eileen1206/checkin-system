@@ -334,3 +334,115 @@ def liff_gps_consent(request):
     )
 
     return JsonResponse({'ok': True, 'version': version})
+
+
+# ═══════════════════ 加班申請（整月一覽，勾選後一起送出）═══════════════════
+
+def _employee_from_line(data):
+    """LIFF 的身分來源與既有端點一致：LINE profile 的 userId。"""
+    uid = (data.get('line_user_id') or '').strip()
+    if not uid:
+        return None, uid
+    return Employee.objects.filter(line_user_id=uid).first(), uid
+
+
+def liff_overtime_page(request):
+    """LIFF 頁面：這個月的加班一覽，勾選要申請的日子一次送出。"""
+    return render(request, 'liff/overtime.html', {
+        'liff_id': settings.LIFF_OVERTIME_ID,
+    })
+
+
+@csrf_exempt
+def liff_overtime_list(request):
+    """POST：回傳某月的加班一覽。不帶年月就給當月。"""
+    if request.method != 'POST':
+        return JsonResponse({'ok': False}, status=405)
+
+    from django.utils import timezone as tz
+    from .utils import overtime as ot
+
+    data = json.loads(request.body or '{}')
+    emp, uid = _employee_from_line(data)
+    if not emp:
+        return JsonResponse({'ok': False, 'error': '查無此員工，請先綁定 LINE。'})
+
+    today = tz.localdate()
+    try:
+        year = int(data.get('year') or today.year)
+        month = int(data.get('month') or today.month)
+    except (TypeError, ValueError):
+        year, month = today.year, today.month
+    if not 1 <= month <= 12:
+        year, month = today.year, today.month
+
+    view = ot.month_view(emp, year, month, today)
+    view.update({
+        'ok': True,
+        'name': emp.user.get_full_name() or emp.user.username,
+        'is_current_month': (year, month) == (today.year, today.month),
+    })
+    return JsonResponse(view)
+
+
+@csrf_exempt
+def liff_overtime_submit(request):
+    """POST：一次送出多天的加班申請。
+
+    每一天都重新驗一次範圍與時數，不信前端送來的數字。
+    """
+    if request.method != 'POST':
+        return JsonResponse({'ok': False}, status=405)
+
+    from datetime import datetime as _dt
+    from .models import OvertimeRequest
+    from .utils import overtime as ot, payroll
+    from . import line_overtime
+
+    data = json.loads(request.body or '{}')
+    emp, uid = _employee_from_line(data)
+    if not emp:
+        return JsonResponse({'ok': False, 'error': '查無此員工，請先綁定 LINE。'})
+
+    dates = data.get('dates') or []
+    if not isinstance(dates, list) or not dates:
+        return JsonResponse({'ok': False, 'error': '沒有選擇任何日期。'})
+    if len(dates) > 31:
+        return JsonResponse({'ok': False, 'error': '一次最多 31 天。'})
+
+    created, rejected = [], []
+    for raw in dates:
+        try:
+            d = _dt.strptime(str(raw), '%Y-%m-%d').date()
+        except ValueError:
+            rejected.append({'date': str(raw), 'reason': '日期格式錯誤'})
+            continue
+
+        ok, reason = ot.can_file(emp, d)
+        if not ok:
+            rejected.append({'date': str(d), 'reason': reason})
+            continue
+
+        cls, minutes = payroll.overtime_minutes(emp, d)
+        if minutes <= 0:
+            rejected.append({'date': str(d), 'reason': '這天沒有加班時數'})
+            continue
+
+        req, is_new = OvertimeRequest.objects.get_or_create(
+            employee=emp, date=d,
+            defaults={'day_class': cls, 'detected_minutes': minutes,
+                      'minutes': minutes, 'source': 'line'},
+        )
+        if is_new:
+            created.append(req)
+        else:
+            rejected.append({'date': str(d), 'reason': '已經申請過了'})
+
+    if created:
+        line_overtime.notify_manager_batch(created)
+
+    return JsonResponse({
+        'ok': True,
+        'created': [{'date': str(r.date), 'hm': r.hm} for r in created],
+        'rejected': rejected,
+    })

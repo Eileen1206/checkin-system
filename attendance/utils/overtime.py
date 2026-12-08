@@ -86,3 +86,83 @@ def no_days_reason(emp, today=None):
         return ('可申請的日子都申請過了。\n'
                 '更早的要等人資開放補申請。')
     return '可申請的日子都申請過了。'
+
+
+# ───────────────────── 整月一覽（LIFF 網頁用） ─────────────────────
+
+STATUS_LABEL = {
+    'none': '未申請',
+    OvertimeRequest.STATUS_PENDING: '待審核',
+    OvertimeRequest.STATUS_APPROVED: '已核准',
+    OvertimeRequest.STATUS_DENIED: '未核准',
+}
+
+
+def month_view(emp, year, month, today=None):
+    """某員工某月的加班一覽，一頁看完。
+
+    每天都帶「現在能不能申請」與原因，前端只要照著畫，不用自己判斷規則。
+    """
+    from calendar import monthrange
+    from datetime import date as _date
+
+    today = today or timezone.localdate()
+    last = monthrange(year, month)[1]
+
+    reqs = {r.date: r for r in OvertimeRequest.objects.filter(
+        employee=emp, date__year=year, date__month=month)}
+
+    days, total, approved_total = [], 0, 0
+    pending = filable = 0
+    for n in range(1, last + 1):
+        d = _date(year, month, n)
+        if d > today:
+            break
+        cls, minutes = payroll.overtime_minutes(emp, d)
+        if minutes <= 0:
+            continue
+
+        req = reqs.get(d)
+        status = req.status if req else 'none'
+        ok, reason = can_file(emp, d, today)
+        # 已經申請過的就不用再申請了，不是「不能」
+        if req:
+            ok, reason = False, ''
+
+        total += minutes
+        if status == OvertimeRequest.STATUS_APPROVED:
+            approved_total += min(req.minutes, minutes)
+        elif status == OvertimeRequest.STATUS_PENDING:
+            pending += 1
+        if ok:
+            filable += 1
+
+        days.append({
+            'date': d.isoformat(),
+            'day': d.day,
+            'weekday': '一二三四五六日'[d.weekday()],
+            'cls': cls,
+            'minutes': minutes,
+            'hm': payroll.fmt_hm(minutes),
+            'status': status,
+            'status_label': STATUS_LABEL[status],
+            'approved_hm': payroll.fmt_hm(min(req.minutes, minutes)) if req and
+                           status == OvertimeRequest.STATUS_APPROVED else '',
+            'can_file': ok,
+            'reason': reason,
+        })
+
+    return {
+        'year': year,
+        'month': month,
+        'days': days,
+        'locked': is_locked(emp, year, month),
+        'window_open': window_is_open(year, month),
+        'summary': {
+            'total_hm': payroll.fmt_hm(total),
+            'approved_hm': payroll.fmt_hm(approved_total),
+            'days_count': len(days),
+            'pending': pending,
+            'filable': filable,
+        },
+    }

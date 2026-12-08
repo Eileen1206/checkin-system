@@ -227,6 +227,33 @@ def handle_postback(event):
     params = dict(p.split('=') for p in data.split('&'))
     action = params.get('action')
 
+    if action == 'ot_approve_all':
+        from .models import OvertimeRequest
+        pks = line_overtime.pop_batch(params.get('b', ''))
+        done = 0
+        for req in OvertimeRequest.objects.select_related('employee__user').filter(
+                pk__in=pks, status=OvertimeRequest.STATUS_PENDING):
+            req.status = OvertimeRequest.STATUS_APPROVED
+            req.processed_at = timezone.now()
+            req.save(update_fields=['status', 'processed_at'])
+            line_overtime.notify_employee(req, True)
+            done += 1
+        text = (f'已核准 {done} 天的加班' if done
+                else '⚠️ 這批申請已經處理過了')
+        with ApiClient(configuration) as api_client:
+            MessagingApi(api_client).reply_message(ReplyMessageRequest(
+                reply_token=event.reply_token, messages=[TextMessage(text=text)]
+            ))
+        return
+
+    if action == 'ot_open_pending':
+        with ApiClient(configuration) as api_client:
+            MessagingApi(api_client).reply_message(ReplyMessageRequest(
+                reply_token=event.reply_token,
+                messages=[TextMessage(text='請到後台的「待處理事項」逐筆處理。')]
+            ))
+        return
+
     if action in ('ot_approve', 'ot_deny'):
         from .models import OvertimeRequest
         approved = action == 'ot_approve'

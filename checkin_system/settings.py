@@ -148,6 +148,7 @@ ORS_API_KEY = env('ORS_API_KEY', default='')
 
 LIFF_DELIVERY_ID       = env('LIFF_DELIVERY_ID', default='')
 LIFF_DELIVERY_ROUTE_ID = env('LIFF_DELIVERY_ROUTE_ID', default='')
+LIFF_OVERTIME_ID       = env('LIFF_OVERTIME_ID', default='')
 
 # 系統對外網址（用於 LINE push 連結）
 SITE_URL = env('SITE_URL', default='http://localhost:8000')

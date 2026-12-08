@@ -1,3 +1,4 @@
+import json
 from unittest.mock import patch
 from django.test import TestCase, Client, override_settings
 from django.contrib.auth.models import User
@@ -3157,3 +3158,247 @@ class LoginPageTest(TestCase):
                                 {'username': 'boss_login', 'password': 'nope'})
         self.assertEqual(resp.status_code, 200)
         self.assertContains(resp, '帳號或密碼錯誤')
+
+
+class LiffOvertimeTest(TestCase):
+    """LIFF 加班頁：整月一覽、勾選後一次送出"""
+
+    def setUp(self):
+        from datetime import time as _time
+        from attendance.models import OvertimeRequest
+        cache.clear()
+        self.OvertimeRequest = OvertimeRequest
+        self.emp = Employee.objects.create(
+            user=User.objects.create_user(username='lo1', password='x',
+                                          first_name='甲', last_name='李'),
+            employee_id='LO1', department='外送', line_user_id='Uliff001',
+            employment_type='hourly', hourly_rate=200,
+            work_start_time=_time(9, 0), work_end_time=_time(18, 0),
+            work_days='0,1,2,3,4,5')
+        self.today = timezone.localdate()
+
+    def _weekday_back(self, n):
+        """往回第 n 個平日（避開週六日，那兩天日別不同）"""
+        d, found = self.today, 0
+        while True:
+            d -= timedelta(days=1)
+            if d.weekday() < 5:
+                found += 1
+                if found == n:
+                    return d
+
+    def _punch(self, d, out_h):
+        """四張卡都打。只打上下班的話午休不會扣，工時就不是實際情境。"""
+        for kind, hm in (('clock_in', (9, 0)), ('break_start', (12, 0)),
+                         ('break_end', (13, 0)), ('clock_out', (out_h, 0))):
+            AttendanceRecord.objects.create(
+                employee=self.emp, record_type=kind,
+                timestamp=timezone.make_aware(datetime(d.year, d.month, d.day, *hm)),
+                latitude=0, longitude=0, is_valid=True, distance_meters=0)
+
+    def _list(self, **kw):
+        body = {'line_user_id': 'Uliff001', **kw}
+        return self.client.post('/liff/overtime/list/', json.dumps(body),
+                                content_type='application/json').json()
+
+    def _submit(self, dates, uid='Uliff001'):
+        return self.client.post(
+            '/liff/overtime/submit/',
+            json.dumps({'line_user_id': uid, 'dates': dates}),
+            content_type='application/json').json()
+
+    # --- 頁面 ---
+
+    def test_page_renders(self):
+        resp = self.client.get('/liff/overtime/')
+        self.assertEqual(resp.status_code, 200)
+        self.assertTemplateUsed(resp, 'liff/overtime.html')
+
+    # --- 一覽 ---
+
+    def test_unknown_line_user_is_rejected(self):
+        r = self._list()
+        self.assertTrue(r['ok'])
+        r2 = self.client.post('/liff/overtime/list/',
+                              json.dumps({'line_user_id': 'Unobody'}),
+                              content_type='application/json').json()
+        self.assertFalse(r2['ok'])
+        self.assertIn('查無此員工', r2['error'])
+
+    def test_list_only_returns_days_with_overtime(self):
+        d1 = self._weekday_back(1)
+        self._punch(d1, 20)            # 9-20 扣午休 = 10 小時 → 超時 2 小時
+        d2 = self._weekday_back(2)
+        self._punch(d2, 18)            # 9-18 扣午休 = 8 小時 → 沒有超時
+        r = self._list(year=d1.year, month=d1.month)
+        dates = [x['date'] for x in r['days']]
+        self.assertIn(d1.isoformat(), dates)
+        self.assertNotIn(d2.isoformat(), dates)
+
+    @override_settings(OVERTIME_SELF_FILING_DAYS=7)
+    def test_each_day_carries_status_and_whether_it_can_be_filed(self):
+        d = self._weekday_back(1)
+        self._punch(d, 20)
+        row = [x for x in self._list(year=d.year, month=d.month)['days']
+               if x['date'] == d.isoformat()][0]
+        self.assertEqual(row['status'], 'none')
+        self.assertTrue(row['can_file'])
+        self.assertEqual(row['hm'], '2小時')
+
+    def test_days_outside_the_window_are_listed_but_not_filable(self):
+        d = self.today - timedelta(days=20)
+        self._punch(d, 20)
+        rows = {x['date']: x for x in self._list(year=d.year, month=d.month)['days']}
+        row = rows.get(d.isoformat())
+        self.assertIsNotNone(row, rows)
+        self.assertFalse(row['can_file'])
+        self.assertIn('補申請', row['reason'])
+
+    def test_settled_month_is_flagged_as_locked(self):
+        from attendance.models import PayrollRecord
+        d = self._weekday_back(1)
+        self._punch(d, 20)
+        PayrollRecord.objects.create(employee=self.emp, year=d.year,
+                                     month=d.month, locked=True)
+        r = self._list(year=d.year, month=d.month)
+        self.assertTrue(r['locked'])
+        self.assertFalse(r['days'][0]['can_file'])
+
+    # --- 送出 ---
+
+    def test_submitting_several_days_creates_one_request_each(self):
+        d1, d2 = self._weekday_back(1), self._weekday_back(2)
+        for d in (d1, d2):
+            self._punch(d, 20)
+        with override_settings(OVERTIME_SELF_FILING_DAYS=7):
+            r = self._submit([d1.isoformat(), d2.isoformat()])
+        self.assertTrue(r['ok'])
+        self.assertEqual(len(r['created']), 2)
+        self.assertEqual(self.OvertimeRequest.objects.count(), 2)
+        self.assertEqual(
+            set(self.OvertimeRequest.objects.values_list('source', flat=True)),
+            {'line'})
+
+    @override_settings(OVERTIME_SELF_FILING_DAYS=7)
+    def test_minutes_come_from_the_punches_not_the_browser(self):
+        d = self._weekday_back(1)
+        self._punch(d, 20)                       # 打卡算出來是 2 小時
+        r = self._submit([d.isoformat()])
+        self.assertEqual(r['created'][0]['hm'], '2小時')
+        self.assertEqual(self.OvertimeRequest.objects.get().minutes, 120)
+
+    def test_out_of_range_days_are_rejected_with_a_reason(self):
+        d = self.today - timedelta(days=20)
+        self._punch(d, 20)
+        r = self._submit([d.isoformat()])
+        self.assertEqual(r['created'], [])
+        self.assertIn('補申請', r['rejected'][0]['reason'])
+        self.assertEqual(self.OvertimeRequest.objects.count(), 0)
+
+    @override_settings(OVERTIME_SELF_FILING_DAYS=7)
+    def test_days_without_overtime_are_rejected(self):
+        d = self._weekday_back(1)
+        self._punch(d, 18)                       # 扣午休剛好 8 小時
+        r = self._submit([d.isoformat()])
+        self.assertEqual(r['created'], [])
+        self.assertIn('沒有加班時數', r['rejected'][0]['reason'])
+
+    @override_settings(OVERTIME_SELF_FILING_DAYS=7)
+    def test_resubmitting_the_same_day_is_rejected(self):
+        d = self._weekday_back(1)
+        self._punch(d, 20)
+        self._submit([d.isoformat()])
+        r = self._submit([d.isoformat()])
+        self.assertEqual(r['created'], [])
+        self.assertIn('已經申請過', r['rejected'][0]['reason'])
+        self.assertEqual(self.OvertimeRequest.objects.count(), 1)
+
+    def test_empty_selection_is_rejected(self):
+        self.assertFalse(self._submit([])['ok'])
+
+    @override_settings(OVERTIME_SELF_FILING_DAYS=7)
+    def test_submit_from_unknown_line_user_creates_nothing(self):
+        d = self._weekday_back(1)
+        self._punch(d, 20)
+        r = self._submit([d.isoformat()], uid='Unobody')
+        self.assertFalse(r['ok'])
+        self.assertEqual(self.OvertimeRequest.objects.count(), 0)
+
+
+class OvertimeBatchNotifyTest(TestCase):
+    """一次送多天時，老闆只收到一張彙總卡，而且可以一鍵全部同意"""
+
+    def setUp(self):
+        from datetime import time as _time
+        from attendance.models import OvertimeRequest
+        cache.clear()
+        self.OvertimeRequest = OvertimeRequest
+        self.emp = Employee.objects.create(
+            user=User.objects.create_user(username='bn1', password='x',
+                                          first_name='乙', last_name='吳'),
+            employee_id='BN1', department='外送', line_user_id='Ubatch1',
+            employment_type='hourly', hourly_rate=200,
+            work_start_time=_time(9, 0), work_end_time=_time(18, 0),
+            work_days='0,1,2,3,4,5')
+
+    def _reqs(self, n):
+        from attendance.models import OvertimeRequest
+        base = date(2026, 11, 2)
+        return [OvertimeRequest.objects.create(
+            employee=self.emp, date=base + timedelta(days=i), day_class='平日',
+            detected_minutes=120, minutes=120, source='line') for i in range(n)]
+
+    @override_settings(MANAGER_LINE_USER_ID='Uboss')
+    @patch('attendance.utils.line_push.push')
+    def test_several_days_send_one_card_not_many(self, mock_push):
+        from attendance import line_overtime
+        line_overtime.notify_manager_batch(self._reqs(3))
+        self.assertEqual(mock_push.call_count, 1)
+
+    @override_settings(MANAGER_LINE_USER_ID='Uboss')
+    @patch('attendance.utils.line_push.push')
+    def test_single_day_still_uses_the_plain_card(self, mock_push):
+        from attendance import line_overtime
+        reqs = self._reqs(1)
+        line_overtime.notify_manager_batch(reqs)
+        self.assertEqual(mock_push.call_count, 1)
+        # 單筆走原本那張附同意／拒絕的卡，postback 會帶 pk
+        sent = str(mock_push.call_args)
+        self.assertIn(f'ot_approve&pk={reqs[0].pk}', sent)
+
+    @override_settings(MANAGER_LINE_USER_ID='Uboss')
+    @patch('attendance.utils.line_push.push')
+    def test_batch_key_resolves_back_to_every_request(self, mock_push):
+        from attendance import line_overtime
+        reqs = self._reqs(4)
+        key = line_overtime.stash_batch(reqs)
+        self.assertEqual(sorted(line_overtime.pop_batch(key)),
+                         sorted(r.pk for r in reqs))
+
+    @override_settings(MANAGER_LINE_USER_ID='Uboss')
+    @patch('attendance.line_overtime.notify_employee')
+    @patch('attendance.utils.line_push.push')
+    def test_approve_all_postback_approves_every_pending_one(self, mock_push, mock_notify):
+        from attendance import line_overtime
+        from attendance.models import OvertimeRequest
+        reqs = self._reqs(3)
+        # 其中一筆先被拒絕，全部同意不該把它翻回來
+        reqs[2].status = OvertimeRequest.STATUS_DENIED
+        reqs[2].save(update_fields=['status'])
+        key = line_overtime.stash_batch(reqs)
+
+        with patch('attendance.views.ApiClient'), patch('attendance.views.MessagingApi'):
+            from attendance.views import handle_postback
+            ev = type('E', (), {
+                'source': type('S', (), {'user_id': 'Uboss'})(),
+                'postback': type('P', (), {'data': f'action=ot_approve_all&b={key}',
+                                           'params': {}})(),
+                'reply_token': 'tok',
+            })()
+            handle_postback(ev)
+
+        reqs[0].refresh_from_db(); reqs[1].refresh_from_db(); reqs[2].refresh_from_db()
+        self.assertEqual(reqs[0].status, OvertimeRequest.STATUS_APPROVED)
+        self.assertEqual(reqs[1].status, OvertimeRequest.STATUS_APPROVED)
+        self.assertEqual(reqs[2].status, OvertimeRequest.STATUS_DENIED)
+        self.assertEqual(mock_notify.call_count, 2)

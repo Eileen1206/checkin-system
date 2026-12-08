@@ -25,6 +25,16 @@ MAX_LIST = 8             # 一次最多列幾天，卡片太長反而難按
 
 # ───────────────────── 畫面 ─────────────────────
 
+def _liff_url():
+    liff_id = getattr(settings, 'LIFF_OVERTIME_ID', '')
+    return f'https://liff.line.me/{liff_id}' if liff_id else ''
+
+
+def _web_button(label='📋 用網頁看整月'):
+    url = _liff_url()
+    return [line_ui.uri_button(label, url, style='secondary')] if url else []
+
+
 def _ask_which_day(days):
     body = [line_ui.text('選擇要申請加班的日子', color=line_ui.COLOR_MUTED)]
     footer = [
@@ -35,6 +45,7 @@ def _ask_which_day(days):
         )
         for x in days[:MAX_LIST]
     ]
+    footer += _web_button('📋 用網頁一次選多天')
     footer.append(line_ui.button('✖ 取消', 'action=ot_cancel', style='secondary'))
     return line_ui.flex('加班申請', line_ui.bubble('加班申請', COLOR, body, footer))
 
@@ -61,7 +72,13 @@ def start(employee, line_user_id):
     line_ui.clear_draft(DRAFT_PREFIX, line_user_id)
     days = overtime.filable_days(employee)
     if not days:
-        return [TextMessage(text=overtime.no_days_reason(employee))]
+        reason = overtime.no_days_reason(employee)
+        web = _web_button()
+        if not web:
+            return [TextMessage(text=reason)]
+        # 沒得申請也讓他能開網頁看整月的狀態
+        return [line_ui.flex('加班申請', line_ui.bubble(
+            '加班申請', COLOR, [line_ui.text(reason)], web))]
     line_ui.set_draft(DRAFT_PREFIX, line_user_id, {'days': {
         str(x['date']): {'cls': x['cls'], 'minutes': x['minutes'], 'hm': x['hm']}
         for x in days
@@ -182,4 +199,70 @@ def notify_employee(req, approved):
     line_push.push_once(
         emp.line_user_id, text,
         dedupe_key=f'ot_req_emp_{req.pk}_{"approved" if approved else "denied"}',
+    )
+
+
+# ───────────────────── 批次通知老闆 ─────────────────────
+
+BATCH_TTL = 7 * 24 * 3600
+
+
+def stash_batch(reqs):
+    """把一批申請的 pk 寄放在快取，postback 只帶一個短 key。
+
+    postback data 有長度上限，日期一多就塞不下，所以不直接串 pk。
+    """
+    import uuid
+    from django.core.cache import cache
+    key = uuid.uuid4().hex[:12]
+    cache.set(f'ot_batch_{key}', [r.pk for r in reqs], BATCH_TTL)
+    return key
+
+
+def pop_batch(key):
+    from django.core.cache import cache
+    return cache.get(f'ot_batch_{key}') or []
+
+
+def notify_manager_batch(reqs):
+    """一次送多天時，給老闆一張彙總卡，不要洗版成好幾張。"""
+    if not reqs:
+        return
+    if len(reqs) == 1:
+        return notify_manager(reqs[0])
+
+    manager_id = getattr(settings, 'MANAGER_LINE_USER_ID', '')
+    if not manager_id:
+        return
+
+    emp = reqs[0].employee
+    emp_name = emp.user.get_full_name() or emp.user.username
+    total = sum(r.minutes for r in reqs)
+
+    body = [
+        line_ui.text(emp_name, size='lg', weight='bold'),
+        line_ui.text(f'一次申請 {len(reqs)} 天', size='sm', color=line_ui.COLOR_MUTED),
+        {'type': 'separator', 'margin': 'md'},
+    ]
+    for r in sorted(reqs, key=lambda x: x.date)[:10]:
+        body.append(line_ui.text(
+            f'{line_ui.fmt_date(r.date)}　{r.day_class}　{r.hm}', size='sm'))
+    if len(reqs) > 10:
+        body.append(line_ui.text(f'⋯ 另外 {len(reqs) - 10} 天',
+                                 size='xs', color=line_ui.COLOR_MUTED))
+    body += [
+        {'type': 'separator', 'margin': 'md'},
+        line_ui.text(f'合計 {payroll.fmt_hm(total)}', size='md', weight='bold'),
+    ]
+
+    key = stash_batch(reqs)
+    footer = [
+        line_ui.button('✅ 全部同意', f'action=ot_approve_all&b={key}', line_ui.COLOR_INK),
+        line_ui.button('逐筆處理（開後台）', f'action=ot_open_pending', style='secondary'),
+    ]
+    line_push.push_once(
+        manager_id,
+        [line_ui.flex(f'{emp_name} 申請加班 {len(reqs)} 天',
+                      line_ui.bubble('加班申請', COLOR, body, footer))],
+        dedupe_key=f'ot_batch_{key}',
     )
