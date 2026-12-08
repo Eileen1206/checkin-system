@@ -33,6 +33,12 @@ def _salary_row(emp, year, month):
     return result
 
 
+def _window_open(year, month):
+    from ..models import OvertimeFilingWindow
+    return OvertimeFilingWindow.objects.filter(
+        year=year, month=month, is_open=True).exists()
+
+
 def _salary_employees(show_inactive):
     emp_qs = Employee.objects if show_inactive else Employee.tracked
     return emp_qs.select_related('user').all()
@@ -54,6 +60,7 @@ def salary(request):
         'employees': employees,
         'employee_count': employees.count(),
         'settled_count': settled_count,
+        'overtime_window_open': _window_open(year, month),
         'year': year,
         'years': range(timezone.localdate().year, timezone.localdate().year - 3, -1),
         'month': month,
@@ -108,6 +115,7 @@ def salary_calc_api(request):
         'missed_punch': r.get('missed_punch', 0),
         'missed_punch_limit': r.get('missed_punch_limit', 0),
         'missed_punch_over': r.get('missed_punch_over', False),
+        'unapplied_overtime': len(r.get('unapplied_overtime_days', [])),
         'settled_id': r['settled'].pk if r.get('settled') else None,
     })
 
@@ -210,6 +218,53 @@ def payslip(request):
 
 @login_required
 @require_group('admin', 'finance')
+def overtime_decide(request, pk):
+    """薪資明細上逐筆處理未申請的加班：核准或不計。
+
+    pk 是員工；日期與動作走 POST。老闆代為建立申請並直接定案。
+    """
+    from django.contrib import messages
+    from datetime import datetime as _dt
+    from ..models import OvertimeRequest, PayrollRecord
+    from ..utils import payroll as _payroll
+
+    emp = get_object_or_404(Employee, pk=pk)
+    action = request.POST.get('action', '')
+    try:
+        d = _dt.strptime(request.POST.get('date', ''), '%Y-%m-%d').date()
+    except ValueError:
+        messages.error(request, '日期格式錯誤')
+        return redirect('dashboard:salary')
+
+    back = f"{reverse('dashboard:salary_detail', args=[emp.pk])}?year={d.year}&month={d.month}"
+
+    cls, minutes = _payroll.overtime_minutes(emp, d)
+    if minutes <= 0:
+        messages.error(request, f'{d} 沒有超時紀錄，不需要處理')
+        return redirect(back)
+
+    status = (OvertimeRequest.STATUS_APPROVED if action == 'approve'
+              else OvertimeRequest.STATUS_DENIED)
+
+    OvertimeRequest.objects.update_or_create(
+        employee=emp, date=d,
+        defaults={'day_class': cls, 'detected_minutes': minutes,
+                  'minutes': minutes, 'status': status, 'source': 'admin',
+                  'processed_at': timezone.now(), 'processed_by': request.user},
+    )
+
+    note = ''
+    if status == OvertimeRequest.STATUS_APPROVED and PayrollRecord.objects.filter(
+            employee=emp, year=d.year, month=d.month, locked=True).exists():
+        note = '（該月已結算鎖定，金額不會變動，需先解鎖再重新結算）'
+    verb = '已核准，加成會算進加班費' if status == OvertimeRequest.STATUS_APPROVED \
+        else '已標記不計，時數仍照 ×1 計入底薪'
+    messages.success(request, f'{d} 的加班{verb}{note}')
+    return redirect(back)
+
+
+@login_required
+@require_group('admin', 'finance')
 def add_allowance(request):
     employee_id = request.POST.get('employee_id')
     year = int(request.POST.get('year', timezone.localdate().year))
@@ -275,6 +330,8 @@ def salary_detail(request, pk):
         'missed_punch_limit': result['missed_punch_limit'],
         'missed_punch_over': result['missed_punch_over'],
         'missed_punch_dates': result['missed_punch_dates'],
+        'unapplied_overtime_days': result.get('unapplied_overtime_days', []),
+        'overtime_window_open': _window_open(year, month),
         'settled': result.get('settled'),
         'hourly': float(emp.hourly_rate or 0),
         'hourly_wage': round(payroll.hourly_wage(emp), 2),

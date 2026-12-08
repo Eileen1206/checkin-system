@@ -233,11 +233,15 @@ def monthly_work_detail(emp, year, month):
     days = sorted(punches_by_day)
 
     # 已核准的加班申請：只有核准的時數才套加成倍率
-    approved_ot = {
-        r.date: r.minutes for r in OvertimeRequest.objects.filter(
-            employee=emp, date__year=year, date__month=month,
-            status=OvertimeRequest.STATUS_APPROVED)
-    }
+    approved_ot = {}
+    # 老闆已決定「不計」的日子：錢照 ×1 給，但不再標紅提醒
+    waived_ot = set()
+    for r in OvertimeRequest.objects.filter(
+            employee=emp, date__year=year, date__month=month):
+        if r.status == OvertimeRequest.STATUS_APPROVED:
+            approved_ot[r.date] = r.minutes
+        elif r.status == OvertimeRequest.STATUS_DENIED:
+            waived_ot.add(r.date)
 
     detail = []
     tiers = {
@@ -272,6 +276,7 @@ def monthly_work_detail(emp, year, month):
                 'hm': '—', 'normal_hours': 0.0, 'ot_hours': 0.0,
                 'ot_actual_minutes': 0, 'ot_paid_minutes': 0,
                 'ot_unapplied_minutes': 0, 'ot_unapplied_hm': '',
+                'ot_waived': False,
                 'base_amount': 0, 'ot_amount': 0, 'amount': 0,
                 'late_minutes': late, 'worked': False, 'punches': punches,
                 'incomplete': True, 'half_break': half_break,
@@ -324,6 +329,7 @@ def monthly_work_detail(emp, year, month):
             'ot_paid_minutes': ot_paid,
             'ot_unapplied_minutes': ot_unapplied,
             'ot_unapplied_hm': fmt_hm(ot_unapplied) if ot_unapplied else '',
+            'ot_waived': d in waived_ot,
             'base_amount': base_amt,
             'ot_amount': ot_amt,
             'amount': base_amt + ot_amt,
@@ -348,9 +354,12 @@ def monthly_work_detail(emp, year, month):
         'late_hm': fmt_hm(late_minutes_total),
         'incomplete_days': [x['date'] for x in detail if x['incomplete']],
         'half_break_days': [x['date'] for x in detail if x['half_break']],
+        # 「待老闆決定」的日子：有超時、沒核准，也還沒被標記不計
         'unapplied_overtime_days': [x['date'] for x in detail
-                                    if x['ot_unapplied_minutes']],
-        'unapplied_overtime_minutes': sum(x['ot_unapplied_minutes'] for x in detail),
+                                    if x['ot_unapplied_minutes']
+                                    and not x['ot_waived']],
+        'unapplied_overtime_minutes': sum(
+            x['ot_unapplied_minutes'] for x in detail if not x['ot_waived']),
     }
 
 

@@ -44,17 +44,31 @@
       <span class="text-gray-500 ml-2">目前顯示的是即時試算</span>
     {% endif %}
   </div>
-  <form method="post" action="{% url 'dashboard:salary_settle' %}"
-        onsubmit="return confirm('確定要結算並鎖定 {{ year }} 年 {{ month }} 月薪資？鎖定後修改打卡不會改變金額。');">
-    {% csrf_token %}
-    <input type="hidden" name="year" value="{{ year }}">
-    <input type="hidden" name="month" value="{{ month }}">
-    {% if show_inactive %}<input type="hidden" name="show_inactive" value="1">{% endif %}
-    <button type="submit"
-      class="px-5 py-2 bg-[#5E6E5E] text-white rounded-xl text-sm hover:bg-[#4A5A4A] whitespace-nowrap">
-      {% if settled_count %}重新結算{% else %}結算並鎖定{% endif %}
-    </button>
-  </form>
+  <div class="flex items-center gap-2 flex-wrap">
+    <form method="post" action="{% url 'dashboard:overtime_window_toggle' %}"
+          onsubmit="return confirm('{% if overtime_window_open %}關閉後員工就不能再補申請 {{ year }} 年 {{ month }} 月的加班。確定關閉？{% else %}開放後員工可以在 LINE 補申請 {{ year }} 年 {{ month }} 月的加班。確定開放？{% endif %}');">
+      {% csrf_token %}
+      <input type="hidden" name="year" value="{{ year }}">
+      <input type="hidden" name="month" value="{{ month }}">
+      <button type="submit"
+        class="px-4 py-2 rounded-xl text-sm whitespace-nowrap border
+          {% if overtime_window_open %}border-[#E0C64F] bg-[#FBF3D8] text-[#7A5E12] hover:bg-[#F5E9C4]
+          {% else %}border-gray-200 text-gray-600 hover:bg-gray-50{% endif %}">
+        {% if overtime_window_open %}關閉補申請（目前開放中）{% else %}開放本月補申請{% endif %}
+      </button>
+    </form>
+    <form method="post" action="{% url 'dashboard:salary_settle' %}"
+          onsubmit="return confirm('確定要結算並鎖定 {{ year }} 年 {{ month }} 月薪資？鎖定後修改打卡不會改變金額。');">
+      {% csrf_token %}
+      <input type="hidden" name="year" value="{{ year }}">
+      <input type="hidden" name="month" value="{{ month }}">
+      {% if show_inactive %}<input type="hidden" name="show_inactive" value="1">{% endif %}
+      <button type="submit"
+        class="px-5 py-2 bg-[#5E6E5E] text-white rounded-xl text-sm hover:bg-[#4A5A4A] whitespace-nowrap">
+        {% if settled_count %}重新結算{% else %}結算並鎖定{% endif %}
+      </button>
+    </form>
+  </div>
 </div>
 
 {% if messages %}
@@ -166,6 +180,7 @@ function renderRow(d) {
       ${d.missed_punch ? `<div class="text-xs mt-0.5 ${d.missed_punch_over
           ? 'font-semibold text-white bg-[#B0382A] rounded px-1.5 py-0.5 inline-block'
           : 'text-[#9C8428]'}">漏打卡 ${d.missed_punch} 次${d.missed_punch_over ? `（上限 ${d.missed_punch_limit}）` : ''}</div>` : ''}
+      ${d.unapplied_overtime ? `<div class="text-xs text-[#B0382A] mt-0.5">未申請加班 ${d.unapplied_overtime} 天</div>` : ''}
     </td>
     <td class="px-5 py-3 text-gray-600">${money(d.base)} 元</td>
     <td class="px-5 py-3 text-gray-600">${money(d.maintenance)} 元</td>

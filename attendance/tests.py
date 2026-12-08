@@ -2936,3 +2936,172 @@ class LineOvertimeFlowTest(TestCase):
         self.assertTrue(msgs)
         from attendance import line_ui
         self.assertIsNotNone(line_ui.get_draft('ot', self.uid))
+
+
+class OvertimeManagerViewTest(TestCase):
+    """老闆端：待處理事項審核、薪資明細逐筆決定、補申請窗口開關"""
+
+    def setUp(self):
+        from datetime import time as _time
+        from attendance.models import OvertimeRequest, OvertimeFilingWindow
+        cache.clear()
+        self.OvertimeRequest = OvertimeRequest
+        self.Window = OvertimeFilingWindow
+        User.objects.create_user(username='boss_ov', password='pass12345',
+                                 is_staff=True, is_superuser=True)
+        self.client.login(username='boss_ov', password='pass12345')
+        self.emp = Employee.objects.create(
+            user=User.objects.create_user(username='ov1', password='x',
+                                          first_name='甲', last_name='歐'),
+            employee_id='OV1', department='外送',
+            employment_type='hourly', hourly_rate=200,
+            work_start_time=_time(9, 0), work_end_time=_time(18, 0),
+            work_days='0,1,2,3,4,5',
+        )
+        # 2026/11/3（週二）平日，9:00-19:00 共 10 小時 → 超時 120 分
+        self.d = date(2026, 11, 3)
+        for kind, hm in (('clock_in', (9, 0)), ('clock_out', (19, 0))):
+            AttendanceRecord.objects.create(
+                employee=self.emp, record_type=kind,
+                timestamp=timezone.make_aware(
+                    datetime(self.d.year, self.d.month, self.d.day, *hm)),
+                latitude=0, longitude=0, is_valid=True, distance_meters=0)
+
+    def _pending(self):
+        return self.OvertimeRequest.objects.create(
+            employee=self.emp, date=self.d, day_class='平日',
+            detected_minutes=60, minutes=60,
+            status=self.OvertimeRequest.STATUS_PENDING, source='line')
+
+    # --- 待處理事項 ---
+
+    def test_pending_items_lists_overtime_requests(self):
+        self._pending()
+        resp = self.client.get('/dashboard/pending/')
+        self.assertEqual(resp.status_code, 200)
+        self.assertIn(self.emp, [r.employee for r in resp.context['pending_overtime']])
+        self.assertContains(resp, '加班申請')
+
+    def test_approve_marks_it_approved_and_pays_the_premium(self):
+        from attendance.dashboard_views.base import calculate_salary
+        req = self._pending()
+        before = calculate_salary(self.emp, 2026, 11, live=True)['overtime']
+        self.assertEqual(before, 0)
+
+        resp = self.client.post(f'/dashboard/overtime/{req.pk}/approve/')
+        self.assertEqual(resp.status_code, 302)
+        req.refresh_from_db()
+        self.assertEqual(req.status, self.OvertimeRequest.STATUS_APPROVED)
+        self.assertIsNotNone(req.processed_at)
+
+        after = calculate_salary(self.emp, 2026, 11, live=True)['overtime']
+        self.assertEqual(after, round(200 * 1 * 4 / 3))
+
+    def test_deny_keeps_the_single_rate_pay(self):
+        from attendance.dashboard_views.base import calculate_salary
+        req = self._pending()
+        self.client.post(f'/dashboard/overtime/{req.pk}/deny/')
+        req.refresh_from_db()
+        self.assertEqual(req.status, self.OvertimeRequest.STATUS_DENIED)
+
+        r = calculate_salary(self.emp, 2026, 11, live=True)
+        self.assertEqual(r['overtime'], 0)
+        # 10 小時工時全部照 ×1 給，不是只給 8 小時
+        self.assertEqual(r['base'], round(600 / 60 * 200))
+
+    def test_approve_on_locked_month_warns_that_the_amount_is_frozen(self):
+        from attendance.models import PayrollRecord
+        PayrollRecord.objects.create(employee=self.emp, year=2026, month=11,
+                                     locked=True)
+        req = self._pending()
+        resp = self.client.post(f'/dashboard/overtime/{req.pk}/approve/',
+                                follow=True)
+        msgs = [str(m) for m in resp.context['messages']]
+        self.assertTrue(any('解鎖' in m for m in msgs), msgs)
+
+    # --- 薪資明細逐筆決定 ---
+
+    def test_salary_detail_flags_the_unapplied_overtime(self):
+        resp = self.client.get(
+            f'/dashboard/salary/{self.emp.pk}/detail/?year=2026&month=11')
+        self.assertEqual(resp.status_code, 200)
+        self.assertEqual(resp.context['unapplied_overtime_days'], [self.d])
+        self.assertContains(resp, '未申請')
+
+    def test_decide_approve_creates_an_admin_sourced_request(self):
+        from attendance.dashboard_views.base import calculate_salary
+        resp = self.client.post(
+            f'/dashboard/salary/{self.emp.pk}/overtime/decide/',
+            {'date': '2026-11-03', 'action': 'approve'})
+        self.assertEqual(resp.status_code, 302)
+        req = self.OvertimeRequest.objects.get(employee=self.emp, date=self.d)
+        self.assertEqual(req.status, self.OvertimeRequest.STATUS_APPROVED)
+        self.assertEqual(req.source, 'admin')
+        self.assertEqual(req.minutes, 120)
+        # 前 2 小時 ×4/3
+        self.assertEqual(calculate_salary(self.emp, 2026, 11, live=True)['overtime'],
+                         round(200 * 2 * 4 / 3))
+
+    def test_decide_deny_stops_the_red_flag_without_touching_the_money(self):
+        from attendance.dashboard_views.base import calculate_salary
+        before = calculate_salary(self.emp, 2026, 11, live=True)
+        self.client.post(f'/dashboard/salary/{self.emp.pk}/overtime/decide/',
+                         {'date': '2026-11-03', 'action': 'deny'})
+        resp = self.client.get(
+            f'/dashboard/salary/{self.emp.pk}/detail/?year=2026&month=11')
+        self.assertEqual(resp.context['unapplied_overtime_days'], [])
+
+        # 「不計」只是不再標紅，10 小時工時仍照 ×1 全額給付
+        after = calculate_salary(self.emp, 2026, 11, live=True)
+        self.assertEqual(after['base'], before['base'])
+        self.assertEqual(after['total'], before['total'])
+        self.assertEqual(after['base'], round(600 / 60 * 200))
+
+    def test_decide_rejects_a_day_without_overtime(self):
+        resp = self.client.post(
+            f'/dashboard/salary/{self.emp.pk}/overtime/decide/',
+            {'date': '2026-11-10', 'action': 'approve'}, follow=True)
+        self.assertFalse(self.OvertimeRequest.objects.filter(
+            employee=self.emp, date=date(2026, 11, 10)).exists())
+        msgs = [str(m) for m in resp.context['messages']]
+        self.assertTrue(any('沒有超時' in m for m in msgs), msgs)
+
+    def test_decide_rejects_a_bad_date(self):
+        resp = self.client.post(
+            f'/dashboard/salary/{self.emp.pk}/overtime/decide/',
+            {'date': 'oops', 'action': 'approve'})
+        self.assertEqual(resp.status_code, 302)
+        self.assertEqual(self.OvertimeRequest.objects.count(), 0)
+
+    # --- 補申請窗口 ---
+
+    def test_window_toggle_opens_then_closes(self):
+        self.client.post('/dashboard/overtime/window/toggle/',
+                         {'year': 2026, 'month': 11})
+        win = self.Window.objects.get(year=2026, month=11)
+        self.assertTrue(win.is_open)
+
+        self.client.post('/dashboard/overtime/window/toggle/',
+                         {'year': 2026, 'month': 11})
+        win.refresh_from_db()
+        self.assertFalse(win.is_open)
+        self.assertIsNotNone(win.closed_at)
+
+    def test_salary_page_shows_the_window_state(self):
+        resp = self.client.get('/dashboard/salary/?year=2026&month=11')
+        self.assertFalse(resp.context['overtime_window_open'])
+        self.assertContains(resp, '開放本月補申請')
+
+        self.Window.objects.create(year=2026, month=11, is_open=True)
+        resp = self.client.get('/dashboard/salary/?year=2026&month=11')
+        self.assertTrue(resp.context['overtime_window_open'])
+        self.assertContains(resp, '關閉補申請')
+
+    def test_window_toggle_needs_admin_or_finance(self):
+        self.client.logout()
+        User.objects.create_user(username='plain_ov', password='pass12345')
+        self.client.login(username='plain_ov', password='pass12345')
+        resp = self.client.post('/dashboard/overtime/window/toggle/',
+                                {'year': 2026, 'month': 11})
+        self.assertNotEqual(resp.status_code, 302)
+        self.assertEqual(self.Window.objects.count(), 0)

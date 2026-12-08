@@ -205,6 +205,8 @@ def _settled_result(emp, settled, year, month):
         'missed_punch_dates': [],
         'incomplete_days':    work['incomplete_days'],
         'half_break_days':    work['half_break_days'],
+        'unapplied_overtime_days':    work['unapplied_overtime_days'],
+        'unapplied_overtime_minutes': work['unapplied_overtime_minutes'],
         'settled': settled,
     }
 
@@ -287,5 +289,7 @@ def calculate_salary(emp, year, month, live=False):
         'missed_punch_dates':  missed['dates'],
         'incomplete_days':     work['incomplete_days'],
         'half_break_days':     work['half_break_days'],
+        'unapplied_overtime_days':    work['unapplied_overtime_days'],
+        'unapplied_overtime_minutes': work['unapplied_overtime_minutes'],
         'settled': None,
     }

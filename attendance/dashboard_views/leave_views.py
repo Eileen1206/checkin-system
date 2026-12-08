@@ -9,8 +9,9 @@ from datetime import datetime, date
 import json
 from ..models import (
     Employee, Holiday, LeaveRecord, LeaveRequest,
-    LocationCorrectionRequest, ShiftOverride,
+    LocationCorrectionRequest, OvertimeRequest, ShiftOverride,
 )
+from ..models import PayrollRecord
 from ..utils import scheduling
 from .base import require_group
 
@@ -51,12 +52,86 @@ def pending_items(request):
         mp.month_count = counts[mp.employee_id]
         mp.over_limit = counts[mp.employee_id] > limit
 
+    pending_overtime = (
+        OvertimeRequest.objects
+        .filter(status=OvertimeRequest.STATUS_PENDING)
+        .select_related('employee__user')
+        .order_by('date')
+    )
+
     return render(request, 'attendance/pending_items.html', {
         'pending_leaves':      pending_leaves,
         'pending_corrections': pending_corrections,
+        'pending_overtime':    pending_overtime,
         'missed_punches':      missed_punches,
         'missed_punch_limit':  limit,
     })
+
+
+def _process_overtime_request(request, pk, approved):
+    """核准／拒絕加班申請。核准後才會套加成倍率。"""
+    from .. import line_overtime
+
+    req = get_object_or_404(OvertimeRequest, pk=pk)
+    emp_name = req.employee.user.get_full_name() or req.employee.user.username
+
+    if req.status == OvertimeRequest.STATUS_PENDING:
+        req.status = (OvertimeRequest.STATUS_APPROVED if approved
+                      else OvertimeRequest.STATUS_DENIED)
+        req.processed_at = timezone.now()
+        req.processed_by = request.user
+        req.save(update_fields=['status', 'processed_at', 'processed_by'])
+        line_overtime.notify_employee(req, approved)
+
+        if approved:
+            note = ''
+            if PayrollRecord.objects.filter(
+                    employee=req.employee, year=req.date.year,
+                    month=req.date.month, locked=True).exists():
+                note = '（該月已結算鎖定，金額不會變動，需先解鎖再重新結算）'
+            messages.success(request, f'已核准 {emp_name} {req.date} 的加班 {req.hm}{note}')
+        else:
+            messages.warning(request, f'已拒絕 {emp_name} {req.date} 的加班申請')
+
+    return redirect(request.META.get('HTTP_REFERER') or 'dashboard:pending_items')
+
+
+@login_required
+@require_group('admin', 'finance')
+def overtime_approve(request, pk):
+    return _process_overtime_request(request, pk, approved=True)
+
+
+@login_required
+@require_group('admin', 'finance')
+def overtime_deny(request, pk):
+    return _process_overtime_request(request, pk, approved=False)
+
+
+@login_required
+@require_group('admin', 'finance')
+def overtime_window_toggle(request):
+    """開放／關閉某月份的加班補申請窗口。"""
+    from ..models import OvertimeFilingWindow
+
+    year = int(request.POST.get('year', timezone.localdate().year))
+    month = int(request.POST.get('month', timezone.localdate().month))
+
+    # 新建時先設 False，下面統一翻面，第一次按才會變成「開放」
+    win, _ = OvertimeFilingWindow.objects.get_or_create(
+        year=year, month=month,
+        defaults={'is_open': False, 'opened_by': request.user})
+    win.is_open = not win.is_open
+    if win.is_open:
+        win.opened_by = request.user
+        win.closed_at = None
+    else:
+        win.closed_at = timezone.now()
+    win.save()
+
+    verb = '已開放' if win.is_open else '已關閉'
+    messages.success(request, f'{verb} {year} 年 {month} 月的加班補申請')
+    return redirect(f"{reverse('dashboard:salary')}?year={year}&month={month}")
 
 
 @login_required
