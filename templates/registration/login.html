@@ -1,52 +1,277 @@
-<!DOCTYPE html>
+{% load static %}<!DOCTYPE html>
 <html lang="zh-Hant">
 <head>
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
-    <title>登入 - 政旭汽車材料行</title>
-    <script src="https://cdn.tailwindcss.com"></script>
+    <meta name="theme-color" content="#08090A">
+    <title>登入 — 政旭汽車材料行</title>
+    <link rel="icon" href="{% static 'img/zx.svg' %}" type="image/svg+xml">
+    <link rel="preconnect" href="https://fonts.googleapis.com">
+    <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+    <link href="https://fonts.googleapis.com/css2?family=Noto+Sans+TC:wght@200;300;400&display=swap" rel="stylesheet">
     <style>
-        body { font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif; }
+        :root {
+            --void:  #08090A;
+            --line:  rgba(255, 255, 255, 0.2);
+            --dim:   rgba(255, 255, 255, 0.54);
+            --amber: #E8C86A;
+            --rust:  #D98A7B;
+        }
+
+        * { box-sizing: border-box; }
+
+        html, body { height: 100%; }
+
+        body {
+            margin: 0;
+            background: var(--void);
+            color: #fff;
+            font-family: 'Noto Sans TC', -apple-system, BlinkMacSystemFont,
+                         'PingFang TC', 'Microsoft JhengHei', sans-serif;
+            font-weight: 300;
+            -webkit-font-smoothing: antialiased;
+            overflow: hidden;
+        }
+
+        /* ============ 背景 ============ */
+
+        .scene { position: fixed; inset: 0; overflow: hidden; background: var(--void); }
+
+        .shot {
+            position: absolute; inset: 0;
+            width: 100%; height: 100%;
+            object-fit: cover;
+            object-position: center;
+        }
+
+        /* 壓光：左邊壓到夠暗，表單才讀得清楚；右邊留給車身 */
+        .scrim {
+            position: absolute; inset: 0;
+            background: linear-gradient(96deg,
+                        rgba(8,9,10,0.94) 0%,
+                        rgba(8,9,10,0.89) 17%,
+                        rgba(8,9,10,0.74) 29%,
+                        rgba(8,9,10,0.48) 40%,
+                        rgba(8,9,10,0.24) 52%,
+                        rgba(8,9,10,0.10) 68%,
+                        rgba(8,9,10,0.14) 84%,
+                        rgba(8,9,10,0.40) 100%);
+        }
+        /* 顆粒：壓光後的大面積暗部容易出現色帶 */
+        .grain {
+            position: absolute; inset: 0;
+            opacity: 0.26;
+            mix-blend-mode: overlay;
+            background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='160' height='160'%3E%3Cfilter id='n'%3E%3CfeTurbulence type='fractalNoise' baseFrequency='0.9' numOctaves='3'/%3E%3C/filter%3E%3Crect width='160' height='160' filter='url(%23n)' opacity='0.5'/%3E%3C/svg%3E");
+        }
+        /* 暗角 */
+        .vignette {
+            position: absolute; inset: 0;
+            background: radial-gradient(118% 100% at 42% 50%,
+                        transparent 34%, rgba(8,9,10,0.42) 74%, rgba(8,9,10,0.78) 100%);
+        }
+
+        /* ============ 內容 ============ */
+
+        .shell {
+            position: relative;
+            height: 100%;
+            display: flex;
+            align-items: center;
+            justify-content: flex-start;
+            padding: 40px 24px 76px;
+            padding-left: clamp(24px, 9vw, 150px);
+            overflow-y: auto;
+        }
+
+        .panel-box { width: 100%; max-width: 332px; }
+
+        /* --- 字標 --- */
+        .mark {
+            display: block;
+            width: 232px;
+            margin: 0 0 16px;
+            color: #fff;
+        }
+        .mark svg { width: 100%; height: auto; display: block; }
+
+        .brand {
+            font-size: 11px;
+            font-weight: 300;
+            letter-spacing: 0.5em;
+            color: var(--dim);
+            margin: 0 0 46px;
+        }
+
+        /* --- 提示訊息 --- */
+        .note {
+            border-left: 2px solid;
+            padding: 10px 0 10px 13px;
+            font-size: 12.5px;
+            line-height: 1.75;
+            letter-spacing: 0.04em;
+            margin-bottom: 28px;
+            color: rgba(255, 255, 255, 0.82);
+        }
+        .note.timeout { border-color: var(--amber); }
+        .note.error   { border-color: var(--rust); }
+
+        /* --- 表單 --- */
+        .field { margin-bottom: 20px; }
+
+        label {
+            display: block;
+            font-size: 10.5px;
+            font-weight: 400;
+            letter-spacing: 0.3em;
+            text-indent: 0.3em;
+            color: var(--dim);
+            margin-bottom: 4px;
+        }
+
+        input {
+            width: 100%;
+            padding: 9px 2px 11px;
+            font: inherit;
+            font-size: 15px;
+            font-weight: 300;
+            letter-spacing: 0.05em;
+            color: #fff;
+            background: transparent;
+            border: 0;
+            border-bottom: 1px solid var(--line);
+            border-radius: 0;
+            outline: none;
+            transition: border-color 0.25s ease;
+        }
+        input:hover { border-bottom-color: rgba(255, 255, 255, 0.3); }
+        input:focus { border-bottom-color: #fff; }
+        /* 自動填入預設是藍底白字，用 inset shadow 蓋回深色 */
+        input:-webkit-autofill,
+        input:-webkit-autofill:focus {
+            -webkit-text-fill-color: #fff;
+            box-shadow: inset 0 0 0 100px #121416;
+            caret-color: #fff;
+        }
+
+        button {
+            width: 100%;
+            margin-top: 14px;
+            padding: 14px;
+            font: inherit;
+            font-size: 12px;
+            font-weight: 400;
+            letter-spacing: 0.42em;
+            text-indent: 0.42em;
+            color: var(--void);
+            background: #fff;
+            border: 1px solid #fff;
+            border-radius: 0;
+            cursor: pointer;
+            transition: background-color 0.25s ease, color 0.25s ease;
+        }
+        button:hover { background: transparent; color: #fff; }
+        button:focus-visible { outline: 1px solid #fff; outline-offset: 3px; }
+
+        /* --- 頁尾：三欄細字，像型錄的版權列 --- */
+        .colophon {
+            position: fixed;
+            left: 0; right: 0; bottom: 0;
+            display: flex;
+            justify-content: space-between;
+            gap: 12px;
+            padding: 0 26px 20px;
+            font-size: 9.5px;
+            font-weight: 300;
+            letter-spacing: 0.22em;
+            color: rgba(255, 255, 255, 0.26);
+            pointer-events: none;
+        }
+        .colophon span:last-child { text-align: right; }
+
+        @media (max-width: 700px) {
+            .shell { justify-content: center; padding-left: 24px; }
+            /* 直幅時表單會正好壓在白色車身上，字一定讀不到。
+               改成照片只佔上半、下半讓它化進純黑，表單站在黑底上。 */
+            .shot {
+                height: 54%; bottom: auto;
+                object-position: 58% 30%;
+            }
+            .scrim {
+                background: linear-gradient(180deg,
+                            rgba(8,9,10,0.30) 0%,
+                            rgba(8,9,10,0.22) 16%,
+                            rgba(8,9,10,0.52) 32%,
+                            rgba(8,9,10,0.90) 46%,
+                            var(--void) 55%,
+                            var(--void) 100%);
+            }
+            .vignette { background: radial-gradient(118% 56% at 50% 22%,
+                        transparent 36%, rgba(8,9,10,0.40) 82%, rgba(8,9,10,0.66) 100%); }
+            .shell { align-items: flex-end; padding-bottom: 92px; }
+            .mark  { width: 204px; }
+            .colophon span:nth-child(2) { display: none; }
+        }
+
+        @media (prefers-reduced-motion: reduce) {
+            input, button { transition: none; }
+        }
     </style>
 </head>
-<body class="bg-[#F5F0E8] min-h-screen flex items-center justify-center">
+<body>
 
-<div class="w-full max-w-sm">
+<div class="scene" aria-hidden="true">
+    <picture>
+        <source media="(max-width: 700px)" srcset="{% static 'img/car-tall.webp' %}">
+        <img class="shot" src="{% static 'img/car-wide.webp' %}" alt=""
+             fetchpriority="high" decoding="async">
+    </picture>
+    <div class="scrim"></div>
+    <div class="grain"></div>
+    <div class="vignette"></div>
+</div>
 
-    <!-- Logo / 標題 -->
-    <div class="text-center mb-8">
-        <div class="text-4xl mb-3">🏢</div>
-        <h1 class="text-xl font-bold text-gray-800">政旭汽車材料行</h1>
-        <p class="text-sm text-gray-400 mt-1">管理後台</p>
-    </div>
+<div class="shell">
+    <main class="panel-box">
 
-    <!-- 登入卡片 -->
-    <div class="bg-white rounded-2xl shadow-sm border border-gray-100 p-8">
+        <span class="mark">
+            {% comment %}
+            字標：Anybody ExtraExpanded Black Italic（OFL）的 Z、X 字框烤成路徑，
+            不依賴網路字型；中間那刀用 mask 切出來。改字型請見 commit 說明。
+            {% endcomment %}
+            <svg viewBox="-21 -1350 4407 1350" role="img" aria-label="ZX"><mask id="zx-cut" maskUnits="userSpaceOnUse" x="-221" y="-1550" width="4807" height="1750"><rect x="-221" y="-1550" width="4807" height="1750" fill="#fff"/><path d="M1920 -1360L1988 -1360L1448 10L1380 10Z" fill="#000"/></mask><g mask="url(#zx-cut)"><path fill="currentColor" d="M-21 0H1725L1853.2 -364H803.2L2052.9 -986L2183 -1350H471L345.6 -990H1359.6L113 -380Z M1724 0H2408L2978.2 -432L3246 0H3928L3435.8 -668L4386 -1350H3704L3146.1 -908L2906 -1350H2222L2679.8 -668Z"/></g></svg>
+        </span>
+        <p class="brand">政旭汽車材料行</p>
 
-        {% if form.errors %}
-        <div class="mb-4 px-4 py-3 bg-red-50 border border-red-200 rounded-xl text-sm text-red-600">
-            帳號或密碼錯誤，請重試。
-        </div>
+        {% if request.GET.timeout %}
+        <div class="note timeout">閒置超過 {{ idle_minutes }} 分鐘，已自動登出，請重新登入。</div>
         {% endif %}
 
-        <form method="post" class="space-y-4">
+        {% if form.errors %}
+        <div class="note error">帳號或密碼錯誤，請重試。</div>
+        {% endif %}
+
+        <form method="post">
             {% csrf_token %}
-            <div>
-                <label class="block text-sm font-medium text-gray-700 mb-1.5">帳號</label>
-                <input type="text" name="username" autofocus
-                    class="w-full px-3 py-2.5 border border-gray-200 rounded-xl text-sm focus:outline-none focus:ring-2 focus:ring-gray-300">
+            <div class="field">
+                <label for="id_username">帳號</label>
+                <input type="text" name="username" id="id_username"
+                       autocomplete="username" autocapitalize="off" autofocus>
             </div>
-            <div>
-                <label class="block text-sm font-medium text-gray-700 mb-1.5">密碼</label>
-                <input type="password" name="password"
-                    class="w-full px-3 py-2.5 border border-gray-200 rounded-xl text-sm focus:outline-none focus:ring-2 focus:ring-gray-300">
+            <div class="field">
+                <label for="id_password">密碼</label>
+                <input type="password" name="password" id="id_password"
+                       autocomplete="current-password">
             </div>
-            <button type="submit"
-                class="w-full py-2.5 bg-gray-900 text-white rounded-xl text-sm font-medium hover:bg-gray-700 transition-colors mt-2">
-                登入
-            </button>
+            <button type="submit">登入</button>
         </form>
-    </div>
+    </main>
+</div>
+
+<div class="colophon" aria-hidden="true">
+    <span>管理後台</span>
+    <span>ZX AUTO PARTS</span>
+    <span>{% now "Y" %}</span>
 </div>
 
 </body>

@@ -55,6 +55,7 @@ MIDDLEWARE = [
     'django.middleware.common.CommonMiddleware',
     'django.middleware.csrf.CsrfViewMiddleware',
     'django.contrib.auth.middleware.AuthenticationMiddleware',
+    'attendance.middleware.IdleSessionTimeoutMiddleware',
     'django.contrib.messages.middleware.MessageMiddleware',
     'django.middleware.clickjacking.XFrameOptionsMiddleware',
 ]
@@ -159,6 +160,14 @@ GPS_CONSENT_VERSION = 'v1.0'
 SCHEDULE_WEEKDAY_REST_REQUIRED = env.int('SCHEDULE_WEEKDAY_REST_REQUIRED', default=1)
 # 同一天休假人數達此門檻即在請假月曆標示「人力吃緊」
 SCHEDULE_MANPOWER_WARN_THRESHOLD = env.int('SCHEDULE_MANPOWER_WARN_THRESHOLD', default=2)
+
+# 管理後台閒置多久自動登出（秒）。有操作就會重新計時。
+ADMIN_SESSION_IDLE_SECONDS = env.int('ADMIN_SESSION_IDLE_SECONDS', default=1800)
+SESSION_SAVE_EVERY_REQUEST = True          # 每次請求都更新效期，才是「閒置」而非「固定時效」
+SESSION_COOKIE_AGE = ADMIN_SESSION_IDLE_SECONDS   # 瀏覽器端的保險
+
+# 加班申請：平常可以回頭申請幾天（更早的要人資開放補申請窗口）
+OVERTIME_SELF_FILING_DAYS = env.int('OVERTIME_SELF_FILING_DAYS', default=1)
 
 # 每月漏打卡次數上限，超過即在後台標紅
 MISSED_PUNCH_MONTHLY_LIMIT = env.int('MISSED_PUNCH_MONTHLY_LIMIT', default=5)

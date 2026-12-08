@@ -21,19 +21,20 @@ from linebot.v3.messaging import (
 )
 
 from .models import LeaveRecord, LeaveRequest
+from . import line_ui
 from .utils import line_push
 
 
-DRAFT_TTL = 900          # 草稿 15 分鐘沒動作就過期
 MAX_REST_DAYS = 14       # 一次排休最多選幾天，避免誤觸連點
+DRAFT_PREFIX = 'leave'   # cache key 維持 leave_draft_{uid}
 
-# Castiglioni 色系：排休用灰綠、請假用赭黃
-COLOR_REST = '#5E6E5E'
-COLOR_LEAVE = '#9C8428'
-COLOR_INK = '#1F1E21'
-COLOR_MUTED = '#8A8A8A'
-
-WEEKDAY_TXT = ['一', '二', '三', '四', '五', '六', '日']
+# 共用的 Flex 元件改由 line_ui 提供，兩條流程才不會各自走樣
+DRAFT_TTL = line_ui.DRAFT_TTL
+COLOR_REST = line_ui.COLOR_REST
+COLOR_LEAVE = line_ui.COLOR_LEAVE
+COLOR_INK = line_ui.COLOR_INK
+COLOR_MUTED = line_ui.COLOR_MUTED
+WEEKDAY_TXT = line_ui.WEEKDAY_TXT
 
 # 請假時數選項：整天、半天、其餘整數小時
 HOUR_OPTIONS = [
@@ -43,31 +44,28 @@ HOUR_OPTIONS = [
 ]
 
 
-# ───────────────────── 草稿存取 ─────────────────────
-
 def _draft_key(line_user_id):
-    return f'leave_draft_{line_user_id}'
+    return line_ui.draft_key(DRAFT_PREFIX, line_user_id)
 
 
 def _get_draft(line_user_id):
-    return cache.get(_draft_key(line_user_id))
+    return line_ui.get_draft(DRAFT_PREFIX, line_user_id)
 
 
 def _set_draft(line_user_id, draft):
-    cache.set(_draft_key(line_user_id), draft, DRAFT_TTL)
+    line_ui.set_draft(DRAFT_PREFIX, line_user_id, draft)
 
 
 def _clear_draft(line_user_id):
-    cache.delete(_draft_key(line_user_id))
+    line_ui.clear_draft(DRAFT_PREFIX, line_user_id)
 
 
-# ───────────────────── 小工具 ─────────────────────
-
-def _fmt_date(d):
-    """2026-09-20 → 9/20（日）"""
-    if isinstance(d, str):
-        d = datetime.strptime(d, '%Y-%m-%d').date()
-    return f'{d.month}/{d.day}（{WEEKDAY_TXT[d.weekday()]}）'
+_fmt_date = line_ui.fmt_date
+_button = line_ui.button
+_date_picker_button = line_ui.date_picker_button
+_bubble = line_ui.bubble
+_text = line_ui.text
+_flex = line_ui.flex
 
 
 def _hours_label(hours):
@@ -78,61 +76,6 @@ def _hours_label(hours):
     if hours == LeaveRecord.HALF_DAY_HOURS:
         return '半天'
     return f'{hours:g} 小時'
-
-
-def _button(label, data, color=None, style='primary'):
-    btn = {
-        'type': 'button', 'height': 'sm', 'style': style,
-        'action': {'type': 'postback', 'label': label, 'data': data},
-    }
-    if color and style == 'primary':
-        btn['color'] = color
-    return btn
-
-
-def _date_picker_button(label, data, color):
-    """日期選擇器：員工用滾輪選日期，不用打字。"""
-    today = timezone.localdate()
-    return {
-        'type': 'button', 'height': 'sm', 'style': 'primary', 'color': color,
-        'action': {
-            'type': 'datetimepicker', 'label': label, 'data': data,
-            'mode': 'date', 'initial': str(today), 'min': str(today),
-        },
-    }
-
-
-def _bubble(title, color, body_contents, footer_buttons):
-    return {
-        'type': 'bubble',
-        'header': {
-            'type': 'box', 'layout': 'vertical', 'backgroundColor': color,
-            'paddingAll': '14px',
-            'contents': [
-                {'type': 'text', 'text': title, 'color': '#FFFFFF',
-                 'size': 'lg', 'weight': 'bold'},
-            ],
-        },
-        'body': {
-            'type': 'box', 'layout': 'vertical', 'spacing': 'sm',
-            'contents': body_contents,
-        },
-        'footer': {
-            'type': 'box', 'layout': 'vertical', 'spacing': 'sm',
-            'contents': footer_buttons,
-        },
-    }
-
-
-def _text(text, size='sm', color=COLOR_INK, weight=None):
-    item = {'type': 'text', 'text': text, 'size': size, 'color': color, 'wrap': True}
-    if weight:
-        item['weight'] = weight
-    return item
-
-
-def _flex(alt_text, bubble):
-    return FlexMessage(alt_text=alt_text, contents=FlexContainer.from_dict(bubble))
 
 
 # ───────────────────── 各步驟畫面 ─────────────────────

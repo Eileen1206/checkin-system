@@ -96,18 +96,28 @@ def classify_day(emp, d, holiday_set, leave_dates):
 
 # ───────────────────── 加班費（回傳「加在 base 之上」的金額）─────────────────────
 
-def weekday_ot(hours, hourly):
-    """平日延長工時加班費（全額）：前 2h ×4/3、其後 ×5/3（超過 8h 的部分）。"""
-    ot = max(hours - 8, 0)
-    if ot <= 0:
+def weekday_ot_hours(ot_hours, hourly):
+    """平日延長工時加班費（全額），直接吃「加班時數」：前 2h ×4/3、其後 ×5/3。
+
+    只有核准的加班才會進來，所以不能像以前那樣從當日總工時推算。
+    """
+    if ot_hours <= 0:
         return 0.0
-    first = min(ot, 2.0)
-    rest = ot - first
+    first = min(ot_hours, 2.0)
+    rest = ot_hours - first
     return hourly * (first * 4 / 3 + rest * 5 / 3)
 
 
+def weekday_ot(hours, hourly):
+    """平日加班費，吃「當日總工時」（超過 8 小時的部分才算）。薄包裝。"""
+    return weekday_ot_hours(max(hours - 8, 0), hourly)
+
+
 def restday_ot(hours, hourly):
-    """休息日出勤加班費（全額）：前 2h ×4/3、第 3~8h ×5/3、第 9~12h ×8/3。"""
+    """休息日出勤加班費（全額）：前 2h ×4/3、第 3~8h ×5/3、第 9~12h ×8/3。
+
+    休息日整日皆為加班，所以傳進來的就是加班時數本身。
+    """
     if hours <= 0:
         return 0.0
     t1 = min(hours, 2.0)
@@ -117,7 +127,7 @@ def restday_ot(hours, hourly):
 
 
 def holiday_ot(hours, hourly, daily, is_monthly):
-    """例假 / 國定假日出勤：工資加倍（§39，全額）。"""
+    """例假 / 國定假日出勤：工資加倍（§39，全額）。整日皆為加班時數。"""
     if hours <= 0:
         return 0.0
     if is_monthly:
@@ -128,6 +138,39 @@ def holiday_ot(hours, hourly, daily, is_monthly):
         return daily + hourly * (first * 4 / 3 + rest * 5 / 3)
     # 時薪：整日工時加倍
     return hourly * hours * 2
+
+
+WEEKDAY_NORMAL_MINUTES = 480     # 平日前 8 小時為正常工時
+
+
+def day_overtime_minutes(cls, work_minutes):
+    """某日的加班分鐘數：平日是超過 8 小時的部分，其餘日別整日皆加班。"""
+    if work_minutes <= 0:
+        return 0
+    if cls == '平日':
+        return max(work_minutes - WEEKDAY_NORMAL_MINUTES, 0)
+    return work_minutes
+
+
+def overtime_minutes(emp, d, holiday_set=None, leave_dates=None):
+    """回傳 (日別, 當日加班分鐘)。
+
+    LINE 申請流程與薪資計算共用同一個函式，兩邊的數字才不會對不起來。
+    """
+    from attendance.models import Holiday, LeaveRecord
+    from attendance.dashboard_views.base import get_work_minutes
+
+    if holiday_set is None:
+        holiday_set = set(Holiday.objects.filter(date=d).values_list('date', flat=True))
+    if leave_dates is None:
+        leave_dates = {
+            lr.date for lr in LeaveRecord.objects.filter(employee=emp, date=d)
+            if lr.is_full_day
+        }
+
+    minutes = get_work_minutes(emp, d)
+    cls = classify_day(emp, d, holiday_set, leave_dates)
+    return cls, day_overtime_minutes(cls, minutes)
 
 
 # ───────────────────── 每月加班費彙總 ─────────────────────
@@ -152,7 +195,9 @@ def monthly_work_detail(emp, year, month):
     時薪制每日金額先四捨五入再加總，明細加起來即為總額。
     """
     from django.utils.timezone import localtime
-    from attendance.models import AttendanceRecord, LeaveRecord, Holiday
+    from attendance.models import (
+        AttendanceRecord, LeaveRecord, Holiday, OvertimeRequest,
+    )
     from attendance.dashboard_views.base import get_work_minutes, get_late_minutes
 
     is_monthly = emp.employment_type == 'monthly'
@@ -187,6 +232,17 @@ def monthly_work_detail(emp, year, month):
             }
     days = sorted(punches_by_day)
 
+    # 已核准的加班申請：只有核准的時數才套加成倍率
+    approved_ot = {}
+    # 老闆已決定「不計」的日子：錢照 ×1 給，但不再標紅提醒
+    waived_ot = set()
+    for r in OvertimeRequest.objects.filter(
+            employee=emp, date__year=year, date__month=month):
+        if r.status == OvertimeRequest.STATUS_APPROVED:
+            approved_ot[r.date] = r.minutes
+        elif r.status == OvertimeRequest.STATUS_DENIED:
+            waived_ot.add(r.date)
+
     detail = []
     tiers = {
         'weekday_1_2': 0.0, 'weekday_3plus': 0.0,
@@ -218,6 +274,9 @@ def monthly_work_detail(emp, year, month):
             detail.append({
                 'date': d, 'cls': cls, 'minutes': 0, 'hours': 0.0,
                 'hm': '—', 'normal_hours': 0.0, 'ot_hours': 0.0,
+                'ot_actual_minutes': 0, 'ot_paid_minutes': 0,
+                'ot_unapplied_minutes': 0, 'ot_unapplied_hm': '',
+                'ot_waived': False,
                 'base_amount': 0, 'ot_amount': 0, 'amount': 0,
                 'late_minutes': late, 'worked': False, 'punches': punches,
                 'incomplete': True, 'half_break': half_break,
@@ -225,28 +284,36 @@ def monthly_work_detail(emp, year, month):
             continue
 
         h = minutes / 60.0
-        normal_h = 0.0
+
+        # 加班要申請核准才有加成；未核准的時數仍照 ×1 計入底薪。
+        ot_actual = day_overtime_minutes(cls, minutes)
+        ot_paid = min(approved_ot.get(d, 0), ot_actual)   # 申請灌水也不會多領
+        ot_unapplied = ot_actual - ot_paid
+
+        # 底薪時數＝正常工時 ＋ 未核准的加班時數（×1）
+        normal_min = minutes - ot_actual
+        base_min = normal_min + ot_unapplied
+        normal_h = normal_min / 60.0
+        paid_h = ot_paid / 60.0
 
         if cls == '平日':
-            normal_h = min(h, 8.0)               # 平日前 8 小時為正常工時
-            ot_amt = weekday_ot(h, hourly)
-            ot = max(h - 8, 0)
-            tiers['weekday_1_2'] += min(ot, 2.0)
-            tiers['weekday_3plus'] += max(ot - 2, 0)
+            ot_amt = weekday_ot_hours(paid_h, hourly)
+            tiers['weekday_1_2'] += min(paid_h, 2.0)
+            tiers['weekday_3plus'] += max(paid_h - 2, 0)
         elif cls == '休息日':
-            ot_amt = restday_ot(h, hourly)        # 休息日整日皆加班
-            tiers['restday_1_2'] += min(h, 2.0)
-            tiers['restday_3_8'] += min(max(h - 2, 0), 6.0)
-            tiers['restday_9_12'] += min(max(h - 8, 0), 4.0)
+            ot_amt = restday_ot(paid_h, hourly)   # 休息日整日皆加班
+            tiers['restday_1_2'] += min(paid_h, 2.0)
+            tiers['restday_3_8'] += min(max(paid_h - 2, 0), 6.0)
+            tiers['restday_9_12'] += min(max(paid_h - 8, 0), 4.0)
         else:                                     # 例假 / 國定假日
-            ot_amt = holiday_ot(h, hourly, daily, is_monthly)
-            tiers['holiday'] += h
+            ot_amt = holiday_ot(paid_h, hourly, daily, is_monthly)
+            tiers['holiday'] += paid_h
 
-        base_amt = 0 if is_monthly else round(normal_h * hourly)
+        base_amt = 0 if is_monthly else round(base_min / 60.0 * hourly)
         ot_amt = round(ot_amt)
 
         work_minutes += minutes
-        normal_minutes += int(round(normal_h * 60))
+        normal_minutes += base_min
         base_total += base_amt
         ot_total += ot_amt
 
@@ -257,7 +324,12 @@ def monthly_work_detail(emp, year, month):
             'hours': round(h, 2),
             'hm': fmt_hm(minutes),
             'normal_hours': round(normal_h, 2),
-            'ot_hours': round(h - normal_h, 2),
+            'ot_hours': round(ot_actual / 60, 2),
+            'ot_actual_minutes': ot_actual,
+            'ot_paid_minutes': ot_paid,
+            'ot_unapplied_minutes': ot_unapplied,
+            'ot_unapplied_hm': fmt_hm(ot_unapplied) if ot_unapplied else '',
+            'ot_waived': d in waived_ot,
             'base_amount': base_amt,
             'ot_amount': ot_amt,
             'amount': base_amt + ot_amt,
@@ -282,6 +354,12 @@ def monthly_work_detail(emp, year, month):
         'late_hm': fmt_hm(late_minutes_total),
         'incomplete_days': [x['date'] for x in detail if x['incomplete']],
         'half_break_days': [x['date'] for x in detail if x['half_break']],
+        # 「待老闆決定」的日子：有超時、沒核准，也還沒被標記不計
+        'unapplied_overtime_days': [x['date'] for x in detail
+                                    if x['ot_unapplied_minutes']
+                                    and not x['ot_waived']],
+        'unapplied_overtime_minutes': sum(
+            x['ot_unapplied_minutes'] for x in detail if not x['ot_waived']),
     }
 
 
