@@ -3402,3 +3402,144 @@ class OvertimeBatchNotifyTest(TestCase):
         self.assertEqual(reqs[1].status, OvertimeRequest.STATUS_APPROVED)
         self.assertEqual(reqs[2].status, OvertimeRequest.STATUS_DENIED)
         self.assertEqual(mock_notify.call_count, 2)
+
+
+class AttendanceDisputeTest(TestCase):
+    """工時異議：員工反映打卡不對，老闆去補正"""
+
+    def setUp(self):
+        from datetime import time as _time
+        from attendance.models import AttendanceDispute
+        cache.clear()
+        self.Dispute = AttendanceDispute
+        User.objects.create_user(username='boss_dp', password='pass12345',
+                                 is_staff=True, is_superuser=True)
+        self.emp = Employee.objects.create(
+            user=User.objects.create_user(username='dp1', password='x',
+                                          first_name='丙', last_name='張'),
+            employee_id='DP1', department='外送', line_user_id='Udisp1',
+            employment_type='hourly', hourly_rate=200,
+            work_start_time=_time(9, 0), work_end_time=_time(18, 0),
+            work_days='0,1,2,3,4,5')
+        self.today = timezone.localdate()
+        self.d = self.today - timedelta(days=2)
+
+    def _send(self, **kw):
+        body = {'line_user_id': 'Udisp1', 'date': self.d.isoformat(),
+                'message': '那天做到 21:00 才走，但忘記打下班卡', **kw}
+        return self.client.post('/liff/overtime/dispute/', json.dumps(body),
+                                content_type='application/json').json()
+
+    # --- 員工端 ---
+
+    def test_dispute_is_recorded(self):
+        r = self._send()
+        self.assertTrue(r['ok'])
+        dp = self.Dispute.objects.get()
+        self.assertEqual(dp.employee, self.emp)
+        self.assertEqual(dp.date, self.d)
+        self.assertEqual(dp.status, self.Dispute.STATUS_PENDING)
+
+    def test_a_day_with_no_punches_can_still_be_disputed(self):
+        """忘記打下班卡那天工時算 0、不會出現在加班清單上，正是最需要反映的"""
+        self.assertFalse(AttendanceRecord.objects.filter(employee=self.emp).exists())
+        self.assertTrue(self._send()['ok'])
+
+    def test_too_short_a_message_is_rejected(self):
+        r = self._send(message='錯了')
+        self.assertFalse(r['ok'])
+        self.assertEqual(self.Dispute.objects.count(), 0)
+
+    def test_future_date_is_rejected(self):
+        r = self._send(date=(self.today + timedelta(days=1)).isoformat())
+        self.assertFalse(r['ok'])
+        self.assertIn('還沒到', r['error'])
+
+    def test_very_old_date_is_rejected(self):
+        r = self._send(date=(self.today - timedelta(days=200)).isoformat())
+        self.assertFalse(r['ok'])
+        self.assertIn('三個月', r['error'])
+
+    def test_second_pending_dispute_on_the_same_day_is_rejected(self):
+        self._send()
+        r = self._send()
+        self.assertFalse(r['ok'])
+        self.assertIn('已經提過', r['error'])
+        self.assertEqual(self.Dispute.objects.count(), 1)
+
+    def test_resolved_day_can_be_disputed_again(self):
+        self._send()
+        dp = self.Dispute.objects.get()
+        dp.status = self.Dispute.STATUS_RESOLVED
+        dp.save(update_fields=['status'])
+        self.assertTrue(self._send()['ok'])
+        self.assertEqual(self.Dispute.objects.count(), 2)
+
+    def test_unknown_line_user_cannot_file(self):
+        r = self._send(line_user_id='Unobody')
+        self.assertFalse(r['ok'])
+        self.assertEqual(self.Dispute.objects.count(), 0)
+
+    def test_month_view_carries_the_employees_disputes(self):
+        from attendance.utils import overtime
+        self._send()
+        v = overtime.month_view(self.emp, self.d.year, self.d.month)
+        self.assertEqual(len(v['disputes']), 1)
+        self.assertEqual(v['disputes'][0]['status'], 'pending')
+
+    # --- 老闆端 ---
+
+    def test_pending_items_lists_it_with_that_days_punches(self):
+        self._send()
+        AttendanceRecord.objects.create(
+            employee=self.emp, record_type='clock_in',
+            timestamp=timezone.make_aware(datetime(self.d.year, self.d.month, self.d.day, 9, 0)),
+            latitude=0, longitude=0, is_valid=True, distance_meters=0)
+        self.client.login(username='boss_dp', password='pass12345')
+        resp = self.client.get('/dashboard/pending/')
+        self.assertEqual(resp.status_code, 200)
+        dp = resp.context['pending_disputes'][0]
+        slots = {p['key']: p['time'] for p in dp.punches}
+        self.assertEqual(slots['clock_in'], '09:00')
+        self.assertIsNone(slots['clock_out'])        # 缺的那張要看得出來
+        self.assertContains(resp, '工時異議')
+
+    @patch('attendance.utils.line_push.push')
+    def test_resolving_notifies_the_employee_with_the_reply(self, mock_push):
+        self._send()
+        dp = self.Dispute.objects.get()
+        self.client.login(username='boss_dp', password='pass12345')
+        resp = self.client.post(f'/dashboard/dispute/{dp.pk}/handle/',
+                                {'action': 'resolve', 'reply': '已補上下班卡'})
+        self.assertEqual(resp.status_code, 302)
+        dp.refresh_from_db()
+        self.assertEqual(dp.status, self.Dispute.STATUS_RESOLVED)
+        self.assertEqual(dp.reply, '已補上下班卡')
+        self.assertIsNotNone(dp.handled_at)
+        self.assertIn('已補上下班卡', str(mock_push.call_args))
+
+    @patch('attendance.utils.line_push.push')
+    def test_dismissing_works_and_cannot_be_redone(self, mock_push):
+        self._send()
+        dp = self.Dispute.objects.get()
+        self.client.login(username='boss_dp', password='pass12345')
+        self.client.post(f'/dashboard/dispute/{dp.pk}/handle/', {'action': 'dismiss'})
+        dp.refresh_from_db()
+        self.assertEqual(dp.status, self.Dispute.STATUS_DISMISSED)
+
+        resp = self.client.post(f'/dashboard/dispute/{dp.pk}/handle/',
+                                {'action': 'resolve'}, follow=True)
+        dp.refresh_from_db()
+        self.assertEqual(dp.status, self.Dispute.STATUS_DISMISSED)
+        self.assertTrue(any('處理過' in str(m) for m in resp.context['messages']))
+
+    def test_handling_needs_admin_or_finance(self):
+        self._send()
+        dp = self.Dispute.objects.get()
+        User.objects.create_user(username='plain_dp', password='pass12345')
+        self.client.login(username='plain_dp', password='pass12345')
+        resp = self.client.post(f'/dashboard/dispute/{dp.pk}/handle/',
+                                {'action': 'resolve'})
+        self.assertNotEqual(resp.status_code, 302)
+        dp.refresh_from_db()
+        self.assertEqual(dp.status, self.Dispute.STATUS_PENDING)

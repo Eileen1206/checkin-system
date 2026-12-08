@@ -762,3 +762,44 @@ class GpsConsentLog(models.Model):
 
     def __str__(self):
         return f'{self.employee} 同意 {self.consent_version} @ {self.consented_at.strftime("%Y-%m-%d %H:%M")}'
+
+
+class AttendanceDispute(models.Model):
+    """員工對某天的工時／加班有異議。
+
+    系統的時數全部從打卡算出來，所以打卡本身錯了（最常見是忘記打下班卡，
+    那天工時直接算 0、也不會出現在加班清單上）員工就沒有別的管道反映。
+    這張表就是那個管道：指定日期、寫清楚實際狀況，老闆去把打卡補正。
+
+    不直接改金額 —— 更正打卡之後時數自然就對了，這樣稽核軌跡才完整。
+    """
+    STATUS_PENDING = 'pending'
+    STATUS_RESOLVED = 'resolved'
+    STATUS_DISMISSED = 'dismissed'
+    STATUS_CHOICES = [
+        (STATUS_PENDING, '待處理'),
+        (STATUS_RESOLVED, '已處理'),
+        (STATUS_DISMISSED, '不受理'),
+    ]
+
+    employee = models.ForeignKey(Employee, on_delete=models.CASCADE,
+                                 related_name='disputes', verbose_name='員工')
+    date = models.DateField('日期')
+    message = models.TextField('員工說明')
+    status = models.CharField('狀態', max_length=10,
+                              choices=STATUS_CHOICES, default=STATUS_PENDING)
+    created_at = models.DateTimeField('提出時間', auto_now_add=True)
+    reply = models.TextField('回覆', blank=True)
+    handled_at = models.DateTimeField('處理時間', null=True, blank=True)
+    handled_by = models.ForeignKey(User, on_delete=models.SET_NULL, null=True,
+                                   blank=True, related_name='handled_disputes',
+                                   verbose_name='處理人')
+
+    class Meta:
+        verbose_name = '工時異議'
+        verbose_name_plural = '工時異議'
+        ordering = ['-created_at']
+        indexes = [models.Index(fields=['employee', 'date'])]
+
+    def __str__(self):
+        return f'{self.employee.employee_id} {self.date} {self.get_status_display()}'

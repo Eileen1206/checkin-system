@@ -152,10 +152,26 @@ def month_view(emp, year, month, today=None):
             'reason': reason,
         })
 
+    from ..models import AttendanceDispute
+    disputes = [
+        {
+            'date': x.date.isoformat(),
+            'day': x.date.day,
+            'weekday': '一二三四五六日'[x.date.weekday()],
+            'message': x.message,
+            'status': x.status,
+            'status_label': x.get_status_display(),
+            'reply': x.reply,
+        }
+        for x in AttendanceDispute.objects.filter(
+            employee=emp, date__year=year, date__month=month).order_by('date')
+    ]
+
     return {
         'year': year,
         'month': month,
         'days': days,
+        'disputes': disputes,
         'locked': is_locked(emp, year, month),
         'window_open': window_is_open(year, month),
         'summary': {

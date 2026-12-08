@@ -31,6 +31,7 @@ urlpatterns = [
     path('liff/overtime/', liff_views.liff_overtime_page, name='liff_overtime'),
     path('liff/overtime/list/', liff_views.liff_overtime_list, name='liff_overtime_list'),
     path('liff/overtime/submit/', liff_views.liff_overtime_submit, name='liff_overtime_submit'),
+    path('liff/overtime/dispute/', liff_views.liff_dispute_submit, name='liff_dispute_submit'),
     path('liff/gps/check-consent/',  liff_views.liff_check_consent, name='liff_check_consent'),
     path('liff/gps/consent/',        liff_views.liff_gps_consent,   name='liff_gps_consent'),
     path('', RedirectView.as_view(url='/dashboard/', permanent=False)),

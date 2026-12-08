@@ -94,6 +94,28 @@
   .tag.denied   { color: var(--muted); }
   .tag.none     { color: var(--red); }
 
+  /* ── 已提出的異議 ── */
+  .sec-title {
+    font-size: 12px; color: var(--muted); font-weight: 600;
+    margin: 22px 16px 8px; letter-spacing: .05em;
+  }
+  .dis {
+    background: #fff; border-radius: 14px; padding: 13px 15px;
+    margin: 0 16px 8px; border-left: 3px solid var(--amber);
+  }
+  .dis .top { display: flex; justify-content: space-between; gap: 10px; }
+  .dis .dd { font-size: 14px; font-weight: 600; }
+  .dis .st { font-size: 11px; flex-shrink: 0; }
+  .dis .st.pending   { color: var(--amber); }
+  .dis .st.resolved  { color: var(--green); }
+  .dis .st.dismissed { color: var(--muted); }
+  .dis .msg { font-size: 13px; color: #555; margin-top: 5px; line-height: 1.6; }
+  .dis .rep {
+    font-size: 12.5px; color: var(--ink); margin-top: 8px;
+    padding-top: 8px; border-top: 1px dashed var(--line); line-height: 1.6;
+  }
+  .dis .rep b { color: var(--muted); font-weight: 600; }
+
   /* ── 底部送出 ── */
   .footer {
     position: fixed; left: 0; right: 0; bottom: 0;
@@ -109,6 +131,39 @@
   }
   .submit:active { transform: scale(.97); }
   .submit:disabled { background: #C3BDB2; cursor: default; transform: none; }
+  .ghost {
+    width: 100%; margin-top: 8px; padding: 13px;
+    border: 1px solid var(--line); border-radius: 14px;
+    background: #fff; color: var(--ink); font-size: 14px; font-weight: 600;
+    cursor: pointer;
+  }
+  .ghost:active { background: #F3EEE6; }
+
+  /* ── 異議表單（由下往上） ── */
+  .sheet-bg {
+    position: fixed; inset: 0; background: rgba(0,0,0,.42);
+    display: none; z-index: 20;
+  }
+  .sheet-bg.on { display: block; }
+  .sheet {
+    position: fixed; left: 0; right: 0; bottom: 0; z-index: 21;
+    background: var(--cream); border-radius: 20px 20px 0 0;
+    padding: 20px 16px calc(20px + env(safe-area-inset-bottom));
+    transform: translateY(100%); transition: transform .22s ease;
+    max-height: 88vh; overflow-y: auto;
+  }
+  .sheet.on { transform: translateY(0); }
+  .sheet h2 { margin: 0 0 4px; font-size: 17px; }
+  .sheet .hint { font-size: 12.5px; color: var(--muted); line-height: 1.7; margin-bottom: 16px; }
+  .sheet label { display: block; font-size: 12px; color: var(--muted); margin-bottom: 6px; }
+  .sheet input[type=date], .sheet textarea {
+    width: 100%; font: inherit; font-size: 15px; color: var(--ink);
+    background: #fff; border: 1px solid var(--line); border-radius: 12px;
+    padding: 12px; margin-bottom: 14px; -webkit-appearance: none;
+  }
+  .sheet textarea { min-height: 110px; resize: none; line-height: 1.6; }
+  .sheet .err { font-size: 12.5px; color: var(--red); margin: -8px 0 12px; display: none; }
+  .sheet .err.on { display: block; }
 
   /* ── 整頁狀態 ── */
   .screen {
@@ -160,10 +215,28 @@
 
   <div id="notice"></div>
   <div class="list" id="list"></div>
+  <div id="disputes"></div>
 </div>
 
 <div class="footer hide" id="footer">
   <button class="submit" id="submit" disabled>請先勾選日期</button>
+  <button class="ghost" id="dispute-open">時數算錯了？提出異議</button>
+</div>
+
+<div class="sheet-bg" id="sheet-bg"></div>
+<div class="sheet" id="sheet">
+  <h2>提出異議</h2>
+  <p class="hint">
+    時數是從打卡紀錄算出來的。如果那天忘記打卡、或打卡時間不對，
+    算出來就會錯。選哪一天、寫清楚實際的上下班時間，老闆會去補正打卡。
+  </p>
+  <label for="dis-date">日期</label>
+  <input type="date" id="dis-date">
+  <label for="dis-msg">實際狀況</label>
+  <textarea id="dis-msg" placeholder="例如：那天做到 21:00 才走，但忘記打下班卡"></textarea>
+  <div class="err" id="dis-err"></div>
+  <button class="submit" id="dis-send">送出異議</button>
+  <button class="ghost" id="dis-cancel">取消</button>
 </div>
 
 <script>
@@ -254,17 +327,48 @@ function render(data) {
     list.appendChild(row);
   }
 
+  renderDisputes(data.disputes || []);
+
+  // 異議的日期限制在這個月，且不能選未來
+  const first = `${data.year}-${String(data.month).padStart(2, '0')}-01`;
+  const lastDay = new Date(data.year, data.month, 0).getDate();
+  const di = $('dis-date');
+  di.min = first;
+  di.max = data.is_current_month
+    ? new Date().toISOString().slice(0, 10)
+    : `${data.year}-${String(data.month).padStart(2, '0')}-${lastDay}`;
+  di.value = di.max;
+
   $('loading').classList.add('hide');
   $('app').classList.remove('hide');
   $('footer').classList.remove('hide');
   syncSubmit();
 }
 
+function esc(t) {
+  return String(t).replace(/[&<>"']/g, c => (
+    { '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+}
+
+function renderDisputes(list) {
+  const box = $('disputes');
+  if (!list.length) { box.innerHTML = ''; return; }
+  box.innerHTML = '<div class="sec-title">已提出的異議</div>' + list.map(d => `
+    <div class="dis">
+      <div class="top">
+        <div class="dd">${d.day} 日（${d.weekday}）</div>
+        <div class="st ${d.status}">${d.status_label}</div>
+      </div>
+      <div class="msg">${esc(d.message)}</div>
+      ${d.reply ? `<div class="rep"><b>老闆回覆：</b>${esc(d.reply)}</div>` : ''}
+    </div>`).join('');
+}
+
 function syncSubmit() {
   const btn = $('submit');
   btn.disabled = picked.size === 0;
   btn.textContent = picked.size
-    ? `送出 ${picked.size} 天的申請`
+    ? `送出本月申請（${picked.size} 天）`
     : '請先勾選日期';
 }
 
@@ -312,6 +416,43 @@ $('submit').addEventListener('click', async () => {
   } catch (e) {
     alert('連線失敗，請再試一次。');
     syncSubmit();
+  }
+});
+
+function sheet(on) {
+  $('sheet-bg').classList.toggle('on', on);
+  $('sheet').classList.toggle('on', on);
+  if (!on) { $('dis-err').classList.remove('on'); }
+}
+$('dispute-open').addEventListener('click', () => sheet(true));
+$('dis-cancel').addEventListener('click', () => sheet(false));
+$('sheet-bg').addEventListener('click', () => sheet(false));
+
+$('dis-send').addEventListener('click', async () => {
+  const err = $('dis-err');
+  const date = $('dis-date').value;
+  const message = $('dis-msg').value.trim();
+  const show = (m) => { err.textContent = m; err.classList.add('on'); };
+
+  if (!date) return show('請選擇日期。');
+  if (message.length < 5) return show('請多寫一點，讓老闆知道實際狀況。');
+
+  const btn = $('dis-send');
+  btn.disabled = true;
+  btn.textContent = '送出中…';
+  try {
+    const r = await post('/liff/overtime/dispute/',
+                         { line_user_id: uid, date, message });
+    if (!r.ok) { show(r.error || '送出失敗'); return; }
+    sheet(false);
+    $('dis-msg').value = '';
+    alert('已送出，老闆會去核對打卡紀錄。');
+    load(cur.year, cur.month);
+  } catch (e) {
+    show('連線失敗，請再試一次。');
+  } finally {
+    btn.disabled = false;
+    btn.textContent = '送出異議';
   }
 });
 

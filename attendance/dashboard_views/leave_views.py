@@ -12,15 +12,15 @@ from ..models import (
     LocationCorrectionRequest, OvertimeRequest, ShiftOverride,
 )
 from ..models import PayrollRecord
-from ..utils import scheduling
+from ..utils import payroll as payroll_utils, scheduling
 from .base import require_group
 
 
 @login_required
 @require_group('admin', 'finance')
 def pending_items(request):
-    """待處理彙整頁：休假申請 + 座標修正申請 + 漏打卡"""
-    from ..models import MissedPunch
+    """待處理彙整頁：休假申請 + 座標修正申請 + 漏打卡 + 加班 + 工時異議"""
+    from ..models import AttendanceDispute, MissedPunch
     from ..utils import punch_check
 
     pending_leaves = (
@@ -59,7 +59,20 @@ def pending_items(request):
         .order_by('date')
     )
 
+    # 工時異議：把當天的打卡一起撈出來，老闆不用再開一頁才知道缺哪張
+    pending_disputes = list(
+        AttendanceDispute.objects
+        .filter(status=AttendanceDispute.STATUS_PENDING)
+        .select_related('employee__user')
+        .order_by('date')
+    )
+    for dp in pending_disputes:
+        dp.punches = _punch_map(dp.employee, dp.date)
+        dp.cls, dp.ot_minutes = payroll_utils.overtime_minutes(dp.employee, dp.date)
+        dp.ot_hm = payroll_utils.fmt_hm(dp.ot_minutes) if dp.ot_minutes else '0'
+
     return render(request, 'attendance/pending_items.html', {
+        'pending_disputes':    pending_disputes,
         'pending_leaves':      pending_leaves,
         'pending_corrections': pending_corrections,
         'pending_overtime':    pending_overtime,
@@ -490,3 +503,51 @@ def leave_request_approve(request, pk):
 def leave_request_deny(request, pk):
     """拒絕休假申請"""
     return _process_leave_request(request, pk, approved=False)
+
+
+PUNCH_SLOTS = [('clock_in', '上班'), ('break_start', '午休始'),
+               ('break_end', '午休末'), ('clock_out', '下班')]
+
+
+def _punch_map(emp, d):
+    """某天的四張卡，缺的就是 None。給待處理頁一眼看出少了什麼。"""
+    from django.utils.timezone import localtime
+    from ..models import AttendanceRecord
+    found = {}
+    for r in AttendanceRecord.objects.filter(employee=emp, timestamp__date=d):
+        found.setdefault(r.record_type, localtime(r.timestamp).strftime('%H:%M'))
+    return [{'key': k, 'label': lbl, 'time': found.get(k)} for k, lbl in PUNCH_SLOTS]
+
+
+@login_required
+@require_group('admin', 'finance')
+def dispute_handle(request, pk):
+    """處理工時異議。不直接改金額 —— 老闆去補正打卡，時數自然就對了。"""
+    from ..models import AttendanceDispute
+    from ..utils import line_push
+
+    dp = get_object_or_404(AttendanceDispute, pk=pk)
+    if dp.status != AttendanceDispute.STATUS_PENDING:
+        messages.warning(request, '這筆異議已經處理過了')
+        return redirect('dashboard:pending_items')
+
+    resolved = request.POST.get('action') == 'resolve'
+    dp.status = (AttendanceDispute.STATUS_RESOLVED if resolved
+                 else AttendanceDispute.STATUS_DISMISSED)
+    dp.reply = (request.POST.get('reply') or '').strip()[:500]
+    dp.handled_at = timezone.now()
+    dp.handled_by = request.user
+    dp.save(update_fields=['status', 'reply', 'handled_at', 'handled_by'])
+
+    name = dp.employee.user.get_full_name() or dp.employee.user.username
+    if dp.employee.line_user_id:
+        verb = '已處理' if resolved else '不受理'
+        text = f'你反映的 {dp.date} 工時問題，老闆回覆：{verb}'
+        if dp.reply:
+            text += f'\n{dp.reply}'
+        line_push.push_once(
+            dp.employee.line_user_id, text,
+            dedupe_key=f'dispute_done_{dp.pk}_{dp.status}')
+
+    messages.success(request, f'{name} {dp.date} 的工時異議已標記為 {dp.get_status_display()}')
+    return redirect('dashboard:pending_items')
