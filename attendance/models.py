@@ -34,6 +34,9 @@ class Employee(models.Model):
                                  help_text='用於週年制特休與年資計算')
     monthly_salary = models.DecimalField('月薪', max_digits=10, decimal_places=2, null=True, blank=True)
     hourly_rate = models.DecimalField('時薪', max_digits=8, decimal_places=2, null=True, blank=True)
+    job_allowance = models.DecimalField(
+        '職務津貼（每月固定）', max_digits=10, decimal_places=2, default=0,
+        help_text='每個月自動加進薪資，不用逐月補登。臨時性的加給仍走「特殊加給」')
     fuel_daily_allowance = models.DecimalField('每日油費補貼', max_digits=8, decimal_places=2, default=0)
     is_delivery = models.BooleanField('是否為送貨員', default=False)
     labor_insurance_amount = models.DecimalField('勞保自負月額', max_digits=8, decimal_places=2, null=True, blank=True)
@@ -502,7 +505,9 @@ class PayrollRecord(models.Model):
     # 金額（結算當下的數字，一律整數元）
     base = models.IntegerField('底薪', default=0)
     maintenance = models.IntegerField('保養費（車油錢）', default=0)
-    allowance = models.IntegerField('勞務加給', default=0)
+    allowance = models.IntegerField('加給合計', default=0)
+    job_allowance = models.IntegerField('其中：職務津貼', default=0,
+                                        help_text='結算當下的固定職務津貼，之後改薪資不影響已結算的月份')
     overtime = models.IntegerField('加班費', default=0)
     deduction = models.IntegerField('勞健保扣除', default=0)
     total = models.IntegerField('實領', default=0)

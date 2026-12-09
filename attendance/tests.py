@@ -4210,3 +4210,184 @@ class MaintenanceWindowTest(TestCase):
             self.client.get('/dashboard/')
         hits = [q for q in ctx if 'maintenancewindow' in q['sql'].lower()]
         self.assertEqual(len(hits), 1, [q['sql'] for q in hits])
+
+
+class HealthCheckTest(TestCase):
+    """健康檢查：Railway 靠它決定新容器能不能接流量"""
+
+    def test_returns_ok_when_the_database_answers(self):
+        resp = self.client.get('/healthz')
+        self.assertEqual(resp.status_code, 200)
+        self.assertTrue(resp.json()['ok'])
+
+    def test_needs_no_login(self):
+        """要登入的話 Railway 會拿到 302，判定新容器不健康。"""
+        resp = self.client.get('/healthz')
+        self.assertEqual(resp.status_code, 200)
+
+    def test_reports_503_when_the_database_is_down(self):
+        """行程活著不代表能服務 —— 資料庫連不上就要說實話。"""
+        from unittest.mock import patch as _patch
+        with _patch('attendance.health.connection') as conn:
+            conn.cursor.side_effect = Exception('connection refused')
+            resp = self.client.get('/healthz')
+        self.assertEqual(resp.status_code, 503)
+        self.assertFalse(resp.json()['ok'])
+
+    def test_stays_open_during_maintenance(self):
+        """擋掉的話維護期間的部署會被判定失敗。"""
+        from attendance.models import MaintenanceWindow
+        now = timezone.now()
+        MaintenanceWindow.objects.create(starts_at=now - timedelta(hours=1),
+                                         ends_at=now + timedelta(hours=1))
+        self.assertEqual(self.client.get('/healthz').status_code, 200)
+
+
+class RichMenuBindTimeoutTest(TestCase):
+    """綁 Rich Menu 排在 gunicorn 之前，它卡住就等於網站起不來"""
+
+    def setUp(self):
+        from datetime import time as _time
+        cache.clear()
+        self.emp = Employee.objects.create(
+            user=User.objects.create_user(username='rm1', first_name='選', last_name='單'),
+            employee_id='RM1', department='外送', line_user_id='Urm1',
+            employment_type='hourly', hourly_rate=200,
+            work_start_time=_time(9, 0), work_end_time=_time(18, 0))
+
+    @override_settings(RICHMENU_DELIVERY='r1', RICHMENU_STAFF='r2',
+                       LINE_CHANNEL_ACCESS_TOKEN='t')
+    @patch('attendance.management.commands.bind_richmenu.requests.post')
+    def test_every_request_carries_a_timeout(self, mock_post):
+        from django.core.management import call_command
+        call_command('bind_richmenu', verbosity=0)
+        self.assertTrue(mock_post.called)
+        self.assertIn('timeout', mock_post.call_args.kwargs,
+                      '沒有 timeout 的話 LINE 卡住就永遠起不來')
+        self.assertGreater(mock_post.call_args.kwargs['timeout'], 0)
+
+    @override_settings(RICHMENU_DELIVERY='r1', RICHMENU_STAFF='r2',
+                       LINE_CHANNEL_ACCESS_TOKEN='t')
+    @patch('attendance.management.commands.bind_richmenu.requests.post',
+           side_effect=Exception('LINE 掛了'))
+    def test_line_being_down_does_not_fail_the_command(self, mock_post):
+        from django.core.management import call_command
+        call_command('bind_richmenu', verbosity=0)      # 不該拋例外
+
+    @override_settings(RICHMENU_DELIVERY='r1', RICHMENU_STAFF='r2',
+                       LINE_CHANNEL_ACCESS_TOKEN='t')
+    def test_gives_up_once_the_total_budget_is_spent(self):
+        from django.core.management import call_command
+        from attendance.management.commands import bind_richmenu as cmd
+        from datetime import time as _time
+        for i in range(2, 6):
+            Employee.objects.create(
+                user=User.objects.create_user(username=f'rm{i}'),
+                employee_id=f'RM{i}', department='外送', line_user_id=f'Urm{i}',
+                employment_type='hourly', hourly_rate=200,
+                work_start_time=_time(9, 0), work_end_time=_time(18, 0))
+
+        calls = []
+        with patch.object(cmd, 'TOTAL_BUDGET', 0), \
+             patch.object(cmd.requests, 'post', side_effect=lambda *a, **k: calls.append(1)):
+            call_command('bind_richmenu', verbosity=0)
+        self.assertEqual(calls, [], '預算用完就不該再打 LINE')
+
+
+class JobAllowanceTest(TestCase):
+    """職務津貼：設在員工資料上，每月自動帶入，不用逐月補登"""
+
+    def setUp(self):
+        from datetime import time as _time
+        cache.clear()
+        User.objects.create_user(username='boss_ja', password='pass12345',
+                                 is_staff=True, is_superuser=True)
+        self.emp = Employee.objects.create(
+            user=User.objects.create_user(username='ja1', first_name='津', last_name='貼'),
+            employee_id='JA1', department='外送',
+            employment_type='hourly', hourly_rate=200, job_allowance=3000,
+            work_start_time=_time(9, 0), work_end_time=_time(18, 0),
+            work_days='0,1,2,3,4,5')
+
+    def _work(self, d):
+        for kind, hm in (('clock_in', (9, 0)), ('break_start', (12, 0)),
+                         ('break_end', (13, 0)), ('clock_out', (18, 0))):
+            AttendanceRecord.objects.create(
+                employee=self.emp, record_type=kind,
+                timestamp=timezone.make_aware(datetime(d.year, d.month, d.day, *hm)),
+                latitude=0, longitude=0, is_valid=True, distance_meters=0)
+
+    def test_it_lands_in_the_salary_without_anyone_adding_it(self):
+        from attendance.dashboard_views.base import calculate_salary
+        self._work(date(2026, 11, 3))
+        r = calculate_salary(self.emp, 2026, 11, live=True)
+        self.assertEqual(r['allowance'], 3000)
+        self.assertEqual(r['job_allowance'], 3000)
+        self.assertEqual(r['extra_allowance'], 0)
+
+    def test_it_applies_every_month_not_just_one(self):
+        from attendance.dashboard_views.base import calculate_salary
+        for m in (9, 10, 11):
+            self.assertEqual(
+                calculate_salary(self.emp, 2026, m, live=True)['job_allowance'], 3000)
+
+    def test_one_off_allowances_add_on_top(self):
+        from attendance.dashboard_views.base import calculate_salary
+        from attendance.models import MonthlyAllowance
+        MonthlyAllowance.objects.create(employee=self.emp, year=2026, month=11,
+                                        amount=1500, note='年終獎金')
+        r = calculate_salary(self.emp, 2026, 11, live=True)
+        self.assertEqual(r['allowance'], 4500)
+        self.assertEqual(r['job_allowance'], 3000)
+        self.assertEqual(r['extra_allowance'], 1500)
+
+    def test_zero_allowance_changes_nothing(self):
+        from attendance.dashboard_views.base import calculate_salary
+        self.emp.job_allowance = 0
+        self.emp.save(update_fields=['job_allowance'])
+        self.assertEqual(
+            calculate_salary(self.emp, 2026, 11, live=True)['allowance'], 0)
+
+    def test_it_is_in_the_total(self):
+        from attendance.dashboard_views.base import calculate_salary
+        self.emp.job_allowance = 0
+        self.emp.save(update_fields=['job_allowance'])
+        self._work(date(2026, 11, 3))
+        without = calculate_salary(self.emp, 2026, 11, live=True)['total']
+        self.emp.job_allowance = 3000
+        self.emp.save(update_fields=['job_allowance'])
+        with_it = calculate_salary(self.emp, 2026, 11, live=True)['total']
+        self.assertEqual(with_it - without, 3000)
+
+    def test_settling_freezes_the_amount_so_a_later_raise_does_not_change_it(self):
+        from attendance.dashboard_views.base import calculate_salary
+        from attendance.models import PayrollRecord
+        self._work(date(2026, 11, 3))
+        self.client.login(username='boss_ja', password='pass12345')
+        self.client.post('/dashboard/salary/settle/', {'year': 2026, 'month': 11})
+
+        rec = PayrollRecord.objects.get(employee=self.emp, year=2026, month=11)
+        self.assertEqual(rec.job_allowance, 3000)
+
+        self.emp.job_allowance = 8000              # 之後調薪
+        self.emp.save(update_fields=['job_allowance'])
+        r = calculate_salary(self.emp, 2026, 11)   # 已鎖定的月份
+        self.assertEqual(r['allowance'], 3000)
+        self.assertEqual(r['job_allowance'], 3000)
+
+    def test_editing_an_employee_saves_it(self):
+        self.client.login(username='boss_ja', password='pass12345')
+        resp = self.client.post(f'/dashboard/employees/{self.emp.pk}/edit/', {
+            'employee_id': 'JA1', 'department': '外送', 'first_name': '津',
+            'last_name': '貼', 'employment_type': 'hourly', 'hourly_rate': '200',
+            'job_allowance': '5500', 'work_days': '0,1,2,3,4,5',
+        })
+        self.assertIn(resp.status_code, (200, 302))
+        self.emp.refresh_from_db()
+        self.assertEqual(int(self.emp.job_allowance), 5500)
+
+    def test_employee_list_shows_it(self):
+        self.client.login(username='boss_ja', password='pass12345')
+        resp = self.client.get('/dashboard/employees/')
+        self.assertContains(resp, '職務津貼')
+        self.assertContains(resp, '3000')

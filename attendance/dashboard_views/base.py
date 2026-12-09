@@ -186,6 +186,8 @@ def _settled_result(emp, settled, year, month):
         'base': settled.base,
         'maintenance': settled.maintenance,
         'allowance': settled.allowance,
+        'job_allowance': float(settled.job_allowance or 0),
+        'extra_allowance': float(settled.allowance) - float(settled.job_allowance or 0),
         'overtime': settled.overtime,
         'deduction': settled.deduction,
         'total': settled.total,
@@ -238,10 +240,14 @@ def calculate_salary(emp, year, month, live=False):
         if settled:
             return _settled_result(emp, settled, year, month)
 
-    allowance = MonthlyAllowance.objects.filter(
+    # 職務津貼是員工資料上的固定值，每月自動帶入；
+    # MonthlyAllowance 留給臨時性的加給（獎金、補發之類），兩者相加。
+    job_allowance = float(emp.job_allowance or 0)
+    extra = MonthlyAllowance.objects.filter(
         employee=emp, year=year, month=month
     ).first()
-    allowance_amount = float(allowance.amount) if allowance else 0
+    extra_amount = float(extra.amount) if extra else 0
+    allowance_amount = job_allowance + extra_amount
 
     from attendance.utils import payroll, punch_check
     work = payroll.monthly_work_detail(emp, year, month)
@@ -270,6 +276,8 @@ def calculate_salary(emp, year, month, live=False):
         'normal_hours': work['normal_hours'],
         'maintenance': maintenance,
         'allowance': allowance_amount,
+        'job_allowance': job_allowance,
+        'extra_allowance': extra_amount,
         'overtime': overtime,
         'overtime_detail': [
             {'date': x['date'], 'cls': x['cls'], 'hours': x['hours'],

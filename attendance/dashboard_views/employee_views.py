@@ -109,6 +109,7 @@ def employee_add(request):
         employment_type = request.POST.get('employment_type')
         monthly_salary = request.POST.get('monthly_salary') or None
         hourly_rate = request.POST.get('hourly_rate') or None
+        job_allowance = request.POST.get('job_allowance') or 0
         work_start_time = request.POST.get('work_start_time') or None
         work_end_time = request.POST.get('work_end_time') or None
         is_delivery = request.POST.get('is_delivery') == 'on'
@@ -150,6 +151,7 @@ def employee_add(request):
             employment_type=employment_type,
             monthly_salary=monthly_salary,
             hourly_rate=hourly_rate,
+            job_allowance=job_allowance,
             work_start_time=work_start_time,
             work_end_time=work_end_time,
             is_delivery=is_delivery,
@@ -192,6 +194,7 @@ def employee_edit(request, pk):
         emp.employment_type = request.POST.get('employment_type')
         emp.monthly_salary = request.POST.get('monthly_salary') or None
         emp.hourly_rate = request.POST.get('hourly_rate') or None
+        emp.job_allowance = request.POST.get('job_allowance') or 0
         emp.work_start_time = request.POST.get('work_start_time') or None
         emp.work_end_time = request.POST.get('work_end_time') or None
         emp.is_delivery = request.POST.get('is_delivery') == 'on'

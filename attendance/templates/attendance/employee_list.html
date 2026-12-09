@@ -28,6 +28,7 @@
         <th class="text-left px-5 py-3 font-medium">姓名</th>
         <th class="text-left px-5 py-3 font-medium">部門</th>
         <th class="text-left px-5 py-3 font-medium">薪資類型</th>
+        <th class="text-left px-5 py-3 font-medium">職務津貼</th>
         <th class="text-left px-5 py-3 font-medium">上下班時間</th>
         <th class="text-left px-5 py-3 font-medium">送貨員</th>
         <th class="text-left px-5 py-3 font-medium">狀態</th>
@@ -41,6 +42,11 @@
         <td class="px-5 py-3 font-medium text-gray-800">{{ emp.user.get_full_name|default:emp.user.username }}</td>
         <td class="px-5 py-3 text-gray-600">{{ emp.department }}</td>
         <td class="px-5 py-3 text-gray-600">{{ emp.get_employment_type_display }}</td>
+        <td class="px-5 py-3 text-gray-600">
+          {% if emp.job_allowance %}
+            ${{ emp.job_allowance|floatformat:"-0" }}<span class="text-xs text-gray-400 ml-0.5">／月</span>
+          {% else %}<span class="text-gray-300">—</span>{% endif %}
+        </td>
         <td class="px-5 py-3 text-gray-600">
           {{ emp.work_start_time|default:"—" }} / {{ emp.work_end_time|default:"—" }}
         </td>

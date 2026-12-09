@@ -46,6 +46,7 @@ class IdleSessionTimeoutMiddleware:
 
 # 維護期間仍要放行的路徑。少一條就可能把自己鎖在外面。
 MAINTENANCE_ALLOW_PREFIXES = (
+    '/healthz',             # 擋掉的話 Railway 會以為新容器壞了，部署直接失敗
     '/accounts/login/',     # 不放行的話維護完沒人進得來
     '/accounts/logout/',
     '/static/',

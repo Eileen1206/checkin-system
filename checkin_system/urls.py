@@ -3,7 +3,7 @@ from django.contrib import admin
 from django.contrib.auth.views import LoginView
 from django.urls import path, include
 from django.views.generic import RedirectView
-from attendance import liff_views
+from attendance import health, liff_views
 
 handler404 = 'django.views.defaults.page_not_found'
 handler500 = 'django.views.defaults.server_error'
@@ -12,6 +12,8 @@ handler500 = 'django.views.defaults.server_error'
 _idle_minutes = max(getattr(settings, 'ADMIN_SESSION_IDLE_SECONDS', 1800) // 60, 1)
 
 urlpatterns = [
+    # 健康檢查要排在最前面，而且不經過任何需要登入／維護判斷的東西
+    path('healthz', health.healthz, name='healthz'),
     path('admin/', admin.site.urls),
     # 擺在 auth.urls 之前蓋掉內建的 login，名稱仍是 'login'
     path('accounts/login/',

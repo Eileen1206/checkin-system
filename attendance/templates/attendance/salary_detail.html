@@ -33,8 +33,15 @@
     <p class="text-lg font-bold text-teal-600">${{ result.overtime|floatformat:0 }}</p>
   </div>
   <div class="bg-white rounded-2xl shadow-sm border border-gray-100 p-4">
-    <p class="text-xs text-gray-400 mb-1">勞務加給</p>
+    <p class="text-xs text-gray-400 mb-1">加給</p>
     <p class="text-lg font-bold text-gray-800">${{ result.allowance|floatformat:0 }}</p>
+    {% if job_allowance and extra_allowance %}
+    <p class="text-[11px] text-gray-400 mt-0.5">
+      職務津貼 {{ job_allowance|floatformat:0 }}＋臨時 {{ extra_allowance|floatformat:0 }}
+    </p>
+    {% elif job_allowance %}
+    <p class="text-[11px] text-gray-400 mt-0.5">職務津貼（固定）</p>
+    {% endif %}
   </div>
   <div class="bg-white rounded-2xl shadow-sm border border-gray-100 p-4">
     <p class="text-xs text-gray-400 mb-1">扣除（勞健保）</p>
