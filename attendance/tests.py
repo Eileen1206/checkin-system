@@ -2820,8 +2820,13 @@ class OvertimeFilingWindowTest(TestCase):
         self.assertEqual(overtime.filable_days(self.emp, self.today), [])
 
 
-class LineOvertimeFlowTest(TestCase):
-    """LINE 加班申請：系統算好時數，員工按確認"""
+@override_settings(LIFF_OVERTIME_ID='liff-ot-test')
+class LineOvertimeEntryTest(TestCase):
+    """LINE 的「加班」只剩一個入口 —— 申請全部在網頁上做
+
+    原本逐日按鈕的流程移除了，所以這組測試守兩件事：
+    卡片要帶得出網頁按鈕，而且 LINE 這條路再也建立不了申請。
+    """
 
     def setUp(self):
         from datetime import time as _time
@@ -2854,89 +2859,87 @@ class LineOvertimeFlowTest(TestCase):
         return line_overtime.handle_postback(
             self.emp, self.uid, action, params or {}, {})
 
-    @override_settings(OVERTIME_SELF_FILING_DAYS=7)
-    def test_full_flow_creates_request(self):
-        from attendance import line_overtime
-        self._punch()
-        msgs = line_overtime.start(self.emp, self.uid)
-        self.assertTrue(msgs)
-        self._pb('ot_pick', {'date': str(self.d)})
-        self._pb('ot_submit')
-
-        req = self.OvertimeRequest.objects.get(employee=self.emp)
-        self.assertEqual(req.date, self.d)
-        self.assertEqual(req.detected_minutes, 120)
-        self.assertEqual(req.minutes, 120)
-        self.assertEqual(req.status, self.OvertimeRequest.STATUS_PENDING)
-        self.assertEqual(req.source, 'line')
-
-    @override_settings(OVERTIME_SELF_FILING_DAYS=7)
-    def test_no_overtime_days_explains_why(self):
-        from attendance import line_overtime
-        msgs = line_overtime.start(self.emp, self.uid)
+    def _card(self, msgs):
+        """把 Flex 卡片攤成字串，好檢查按鈕與文字。"""
         self.assertEqual(len(msgs), 1)
-        self.assertIn('沒有加班紀錄', msgs[0].text)
+        return str(msgs[0])
+
+    # --- 入口卡片 ---
 
     @override_settings(OVERTIME_SELF_FILING_DAYS=7)
-    def test_cannot_file_twice(self):
+    def test_entry_card_opens_the_web_page(self):
         from attendance import line_overtime
         self._punch()
-        line_overtime.start(self.emp, self.uid)
-        self._pb('ot_pick', {'date': str(self.d)})
-        self._pb('ot_submit')
-        # 再跑一次：那天已經不在可申請清單裡
+        card = self._card(line_overtime.start(self.emp, self.uid))
+        self.assertIn('liff.line.me/liff-ot-test', card)
+        # 舊流程的逐日按鈕不該再出現
+        self.assertNotIn('ot_pick', card)
+        self.assertNotIn('ot_submit', card)
+
+    @override_settings(OVERTIME_SELF_FILING_DAYS=7)
+    def test_entry_card_says_how_much_is_waiting(self):
+        """點開網頁前就知道有沒有事情要做"""
+        from attendance import line_overtime
+        self._punch()
+        card = self._card(line_overtime.start(self.emp, self.uid))
+        self.assertIn('1 天', card)
+        self.assertIn('2小時', card)
+
+    @override_settings(OVERTIME_SELF_FILING_DAYS=7)
+    def test_no_overtime_days_still_offers_the_web_page(self):
+        from attendance import line_overtime
+        card = self._card(line_overtime.start(self.emp, self.uid))
+        self.assertIn('沒有加班紀錄', card)
+        self.assertIn('liff.line.me', card)   # 整月狀態還是看得到
+
+    @override_settings(OVERTIME_SELF_FILING_DAYS=7, LIFF_OVERTIME_ID='')
+    def test_without_liff_id_it_says_so_instead_of_a_dead_button(self):
+        from attendance import line_overtime
+        self._punch()
         msgs = line_overtime.start(self.emp, self.uid)
-        self.assertIn('申請過了', msgs[0].text)
-        self.assertEqual(self.OvertimeRequest.objects.count(), 1)
+        self.assertIn('聯絡管理員', msgs[0].text)
+
+    # --- 舊卡片的按鈕 ---
 
     @override_settings(OVERTIME_SELF_FILING_DAYS=7)
-    def test_submit_recomputes_from_punches(self):
-        """草稿放久了打卡被改過 → 以送出當下重算，不用舊數字"""
-        from attendance import line_overtime
-        self._punch()
-        line_overtime.start(self.emp, self.uid)
-        self._pb('ot_pick', {'date': str(self.d)})
-        # 老闆把下班卡改早了
-        rec = AttendanceRecord.objects.get(employee=self.emp, record_type='clock_out')
-        rec.timestamp = timezone.make_aware(
-            datetime(self.d.year, self.d.month, self.d.day, 18, 30))
-        rec.save()
-        self._pb('ot_submit')
-        # 9:00–18:30 = 570 分，超過 8 小時的部分是 90 分（不是草稿裡的 120）
-        self.assertEqual(self.OvertimeRequest.objects.get().detected_minutes, 90)
-
-    def test_out_of_range_day_is_rejected_on_submit(self):
-        from attendance import line_overtime
-        old = self.today - timedelta(days=40)
-        line_ui_draft = {'date': str(old), 'cls': '平日', 'minutes': 60, 'hm': '1小時'}
+    def test_old_buttons_cannot_create_a_request_any_more(self):
+        """聊天室往上滑按得到舊卡片 —— 不能靜靜沒反應，更不能真的送出"""
         from attendance import line_ui
-        line_ui.set_draft('ot', self.uid, line_ui_draft)
+        self._punch()
+        line_ui.set_draft('ot', self.uid, {
+            'date': str(self.d), 'cls': '平日', 'minutes': 120, 'hm': '2小時'})
         msgs = self._pb('ot_submit')
-        self.assertIn('無法申請', msgs[0].text)
+        self.assertIn('改到網頁', msgs[0].text)
         self.assertFalse(self.OvertimeRequest.objects.exists())
+        self.assertIsNone(line_ui.get_draft('ot', self.uid))
 
-    def test_expired_draft(self):
+    @override_settings(OVERTIME_SELF_FILING_DAYS=7)
+    def test_old_day_button_points_at_the_web_page(self):
+        self._punch()
         msgs = self._pb('ot_pick', {'date': str(self.d)})
-        self.assertIn('逾時', msgs[0].text)
+        self.assertIn('改到網頁', msgs[0].text)
+        self.assertIn('liff.line.me', str(msgs[-1]))
+        self.assertFalse(self.OvertimeRequest.objects.exists())
 
     def test_cancel_clears_draft(self):
         from attendance import line_overtime, line_ui
         self._punch()
         line_overtime.start(self.emp, self.uid)
+        line_ui.set_draft('ot', self.uid, {'date': str(self.d)})
         self._pb('ot_cancel')
         self.assertIsNone(line_ui.get_draft('ot', self.uid))
 
     def test_non_overtime_action_passes_through(self):
         self.assertIsNone(self._pb('lv_start'))
 
+    # --- 文字入口 ---
+
     @override_settings(OVERTIME_SELF_FILING_DAYS=7)
     def test_text_entry(self):
         from attendance.views import _process_message
         self._punch()
         msgs = _process_message('加班', self.uid)
-        self.assertTrue(msgs)
-        from attendance import line_ui
-        self.assertIsNotNone(line_ui.get_draft('ot', self.uid))
+        self.assertIn('liff.line.me', self._card(msgs))
 
 
 class OvertimeManagerViewTest(TestCase):
@@ -3674,20 +3677,22 @@ class OvertimeFilingThresholdTest(TestCase):
             json.dumps({'line_user_id': 'Uthr1', 'dates': [d.isoformat()]}),
             content_type='application/json').json()
         self.assertEqual(r['created'], [])
-        self.assertIn('未滿 30 分鐘', r['rejected'][0]['reason'])
+        reason = r['rejected'][0]['reason']
+        self.assertIn('未滿 30 分鐘', reason)
+        # 擋下來的理由一定要講「還是會給錢」，否則員工會以為時數被吃掉
+        self.assertIn('仍會照常計薪', reason)
         self.assertEqual(self.OvertimeRequest.objects.count(), 0)
 
-    @override_settings(OVERTIME_SELF_FILING_DAYS=7)
-    def test_line_submit_is_blocked_and_says_it_is_still_paid(self):
+    @override_settings(OVERTIME_SELF_FILING_DAYS=7, LIFF_OVERTIME_ID='liff-thr')
+    def test_line_cannot_submit_at_all_any_more(self):
+        """申請搬到網頁後，LINE 這條路不該還能建立申請（含繞過門檻）"""
         from attendance import line_overtime, line_ui
         d = self._weekday_back(1)
-        self._work(d, 18, 20)
+        self._work(d, 20, 0)                       # 超時 120 分，門檻擋不住
         line_ui.set_draft('ot', 'Uthr1', {'date': d.isoformat()})
         msgs = line_overtime.handle_postback(
             self.emp, 'Uthr1', 'ot_submit', {}, {})
-        text = msgs[0].text
-        self.assertIn('未滿 30 分鐘', text)
-        self.assertIn('仍會照常計薪', text)
+        self.assertIn('改到網頁', msgs[0].text)
         self.assertEqual(self.OvertimeRequest.objects.count(), 0)
 
     # --- 員工看得到原因 ---

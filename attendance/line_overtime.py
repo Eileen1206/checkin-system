@@ -1,26 +1,29 @@
-"""LINE 員工端：加班申請。
+"""LINE 員工端：加班申請（入口，實際操作在網頁）。
 
-設計原則與排休／請假一致 —— 全程按鈕，員工不用打字，更不用自己算時數。
-系統從打卡算好超時幾分鐘，員工只要確認那天要不要申請。
+申請本身已經搬到 LIFF 網頁（`liff_views.liff_overtime_*`）。原本在 LINE 裡
+逐日按鈕的流程移除了 —— 一次只能挑一天、看不到整個月，天數一多就得重複
+點六七次；網頁可以整月勾選一次送出，還能對算錯的時數提出異議。
 
-加班要核准才有加成倍率；沒申請的時數仍照 ×1 給（勞基法上只要有加班
-事實就有給付義務），所以這裡的門檻放低：列出所有可申請的日子讓員工點。
+這裡只剩兩件事：
+  1. 員工打「加班」時給一張卡，帶一顆開網頁的按鈕，順便先講本月有幾天可申請
+  2. 舊卡片上那些 ot_pick／ot_submit 按鈕（聊天室裡翻得到）不讓它變成死按鈕，
+     一律導到網頁
+
+老闆端的通知與審核按鈕沒有動，仍在這個檔案下半部。
+
+加班要核准才有加成倍率；沒申請的時數仍照 ×1 給（勞基法上只要有加班事實
+就有給付義務），這點不因為入口搬到網頁而改變。
 """
-from datetime import datetime
-
 from django.conf import settings
-from django.utils import timezone
 
 from linebot.v3.messaging import TextMessage
 
 from . import line_ui
-from .models import OvertimeRequest
 from .utils import line_push, overtime, payroll
 
 
 DRAFT_PREFIX = 'ot'
 COLOR = line_ui.COLOR_OVERTIME
-MAX_LIST = 8             # 一次最多列幾天，卡片太長反而難按
 
 
 # ───────────────────── 畫面 ─────────────────────
@@ -30,68 +33,50 @@ def _liff_url():
     return f'https://liff.line.me/{liff_id}' if liff_id else ''
 
 
-def _web_button(label='📋 用網頁看整月'):
-    url = _liff_url()
-    return [line_ui.uri_button(label, url, style='secondary')] if url else []
+def _not_configured():
+    """LIFF 沒設好就講實話，不要給一顆按不動的按鈕。"""
+    return [TextMessage(text='加班申請網頁還沒設定好，請聯絡管理員。')]
 
 
-def _ask_which_day(days):
-    body = [line_ui.text('選擇要申請加班的日子', color=line_ui.COLOR_MUTED)]
-    footer = [
-        line_ui.button(
-            f"{line_ui.fmt_date(x['date'])}　{x['cls']}　{x['hm']}",
-            f"action=ot_pick&date={x['date']}",
-            COLOR,
-        )
-        for x in days[:MAX_LIST]
-    ]
-    footer += _web_button('📋 用網頁一次選多天')
-    footer.append(line_ui.button('✖ 取消', 'action=ot_cancel', style='secondary'))
+def _entry_card(lead, sub=None):
+    body = [line_ui.text(lead, size='md', weight='bold')]
+    if sub:
+        body.append(line_ui.text(sub, size='xs', color=line_ui.COLOR_MUTED))
+    body.append(line_ui.text('時數算錯也可以在網頁上提出異議。',
+                             size='xs', color=line_ui.COLOR_MUTED))
+    footer = [line_ui.uri_button('📋 開啟加班申請', _liff_url(), COLOR)]
     return line_ui.flex('加班申請', line_ui.bubble('加班申請', COLOR, body, footer))
-
-
-def _confirm(draft):
-    body = [
-        line_ui.text('確認送出', size='xs', color=line_ui.COLOR_MUTED, weight='bold'),
-        line_ui.text(f"日期　{line_ui.fmt_date(draft['date'])}", size='md'),
-        line_ui.text(f"日別　{draft['cls']}", size='md'),
-        line_ui.text(f"加班　{draft['hm']}", size='md'),
-        line_ui.text('時數由打卡紀錄計算，核准後才會有加成。',
-                     size='xs', color=line_ui.COLOR_MUTED),
-    ]
-    footer = [
-        line_ui.button('✅ 送出申請', 'action=ot_submit', line_ui.COLOR_INK),
-        line_ui.button('✖ 取消', 'action=ot_cancel', style='secondary'),
-    ]
-    return line_ui.flex('確認加班申請', line_ui.bubble('加班申請', COLOR, body, footer))
 
 
 # ───────────────────── 進入點 ─────────────────────
 
 def start(employee, line_user_id):
-    line_ui.clear_draft(DRAFT_PREFIX, line_user_id)
+    """「加班」的入口：一張卡、一顆開網頁的按鈕。
+
+    先算好本月有幾天可申請再送出去 —— 點開網頁才發現沒事可做很浪費時間。
+    """
+    line_ui.clear_draft(DRAFT_PREFIX, line_user_id)   # 清掉舊流程殘留的草稿
+    if not _liff_url():
+        return _not_configured()
+
     days = overtime.filable_days(employee)
     if not days:
-        reason = overtime.no_days_reason(employee)
-        web = _web_button()
-        if not web:
-            return [TextMessage(text=reason)]
-        # 沒得申請也讓他能開網頁看整月的狀態
-        return [line_ui.flex('加班申請', line_ui.bubble(
-            '加班申請', COLOR, [line_ui.text(reason)], web))]
-    line_ui.set_draft(DRAFT_PREFIX, line_user_id, {'days': {
-        str(x['date']): {'cls': x['cls'], 'minutes': x['minutes'], 'hm': x['hm']}
-        for x in days
-    }})
-    return [_ask_which_day(days)]
+        # 沒得申請也讓他開得了網頁，整月的狀態在那邊看得到
+        return [_entry_card(overtime.no_days_reason(employee))]
 
-
-def _expired():
-    return [TextMessage(text='這個申請已經逾時了，請重新點一次「加班」。')]
+    total = payroll.fmt_hm(sum(x['minutes'] for x in days))
+    return [_entry_card(
+        f'本月有 {len(days)} 天可以申請，合計 {total}',
+        '在網頁上一次勾選送出，不用一天一天點。',
+    )]
 
 
 def handle_postback(employee, line_user_id, action, params, postback_params):
-    """處理 ot_* 系列 postback；不屬於此流程則回 None。"""
+    """處理員工端 ot_* postback；不屬於此流程則回 None。
+
+    老闆端的 ot_approve／ot_deny／ot_approve_all／ot_open_pending 在
+    views 的 webhook 裡就處理完並 return 了，不會走到這裡。
+    """
     if not action.startswith('ot_'):
         return None
 
@@ -102,63 +87,16 @@ def handle_postback(employee, line_user_id, action, params, postback_params):
     if action == 'ot_start':
         return start(employee, line_user_id)
 
-    draft = line_ui.get_draft(DRAFT_PREFIX, line_user_id)
-    if not draft:
-        return _expired()
-
-    if action == 'ot_pick':
-        picked = params.get('date')
-        info = (draft.get('days') or {}).get(picked)
-        if not info:
-            return _expired()
-        draft.update({'date': picked, **info})
-        line_ui.set_draft(DRAFT_PREFIX, line_user_id, draft)
-        return [_confirm(draft)]
-
-    if action == 'ot_submit':
-        return _submit(employee, line_user_id, draft)
+    # ot_pick／ot_submit 是舊流程的按鈕。聊天室往上滑就按得到，
+    # 不能讓它靜靜地沒反應，也不能讓它真的建立申請。
+    if action in ('ot_pick', 'ot_submit'):
+        line_ui.clear_draft(DRAFT_PREFIX, line_user_id)
+        if not _liff_url():
+            return _not_configured()
+        return [TextMessage(text='加班申請已經改到網頁上操作，這張舊卡片的按鈕不能用了。'),
+                _entry_card('請改用網頁申請')]
 
     return None
-
-
-# ───────────────────── 送出 ─────────────────────
-
-def _submit(employee, line_user_id, draft):
-    if not draft.get('date'):
-        return [TextMessage(text='還沒選日期，請重新點一次「加班」。')]
-
-    d = datetime.strptime(draft['date'], '%Y-%m-%d').date()
-
-    ok, reason = overtime.can_file(employee, d)
-    if not ok:
-        line_ui.clear_draft(DRAFT_PREFIX, line_user_id)
-        return [TextMessage(text=f'無法申請：{reason}')]
-
-    # 以送出當下重新計算，避免草稿放太久期間打卡被改過
-    cls, minutes = payroll.overtime_minutes(employee, d)
-    if not payroll.worth_filing(minutes):
-        line_ui.clear_draft(DRAFT_PREFIX, line_user_id)
-        note = ('這天的打卡紀錄沒有加班時數，可能已經被修改過。' if minutes <= 0 else
-                f'這天超時只有 {payroll.fmt_hm(minutes)}，未滿 '
-                f'{payroll.filing_threshold_minutes()} 分鐘不需要申請。\n'
-                f'時數仍會照常計薪，只是沒有加成。')
-        return [TextMessage(text=note)]
-
-    req, created = OvertimeRequest.objects.get_or_create(
-        employee=employee, date=d,
-        defaults={'day_class': cls, 'detected_minutes': minutes,
-                  'minutes': minutes, 'source': 'line'},
-    )
-    line_ui.clear_draft(DRAFT_PREFIX, line_user_id)
-
-    if not created:
-        return [TextMessage(text=f'{line_ui.fmt_date(d)} 的加班已經申請過了。')]
-
-    notify_manager(req)
-    return [TextMessage(
-        text=f'✅ 加班申請已送出，等待老闆確認：\n'
-             f'{line_ui.fmt_date(d)}　{cls}　{req.hm}'
-    )]
 
 
 def notify_manager(req):
