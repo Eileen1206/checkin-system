@@ -4012,3 +4012,201 @@ class WorkMinutesBatchingTest(TestCase):
         self._punch('clock_out', 18)
         self.assertEqual(get_work_minutes(self.emp, self.d, punches={},
                                           sched=(None, None)), 0)
+
+
+class MaintenanceWindowTest(TestCase):
+    """維護時段：預告橫幅、維護畫面、誰進得來"""
+
+    def setUp(self):
+        from attendance.models import MaintenanceWindow
+        from django.contrib.auth.models import Group
+        cache.clear()
+        self.W = MaintenanceWindow
+        self.admin_group = Group.objects.create(name='admin')
+        self.boss = User.objects.create_user(username='boss_mt', password='pass12345',
+                                             is_staff=True, is_superuser=True)
+        self.clerk = User.objects.create_user(username='clerk_mt', password='pass12345')
+        self.now = timezone.now()
+
+    def _window(self, start_h, end_h, **kw):
+        return self.W.objects.create(
+            starts_at=self.now + timedelta(hours=start_h),
+            ends_at=self.now + timedelta(hours=end_h),
+            reason=kw.pop('reason', '系統更新'), **kw)
+
+    # --- 狀態是算出來的，不是開關 ---
+
+    def test_states(self):
+        active = self._window(-1, 1)
+        soon = self._window(2, 3, notice_hours=24)
+        far = self._window(100, 101, notice_hours=24)
+
+        self.assertTrue(active.is_active())
+        self.assertFalse(active.is_upcoming())
+        self.assertFalse(soon.is_active())
+        self.assertTrue(soon.is_upcoming())
+        self.assertFalse(far.is_upcoming())          # 還沒進預告期間
+
+        self.assertEqual(self.W.current(), active)
+        self.assertEqual(self.W.upcoming(), soon)
+
+    def test_a_window_that_already_ended_is_not_active(self):
+        self._window(-5, -4)
+        self.assertIsNone(self.W.current())
+
+    def test_cancelled_window_is_ignored(self):
+        w = self._window(-1, 1, cancelled=True)
+        self.assertFalse(w.is_active())
+        self.assertIsNone(self.W.current())
+
+    def test_forgetting_to_end_it_still_recovers_by_itself(self):
+        """狀態從時間推算，所以不會因為沒人按下結束就一直卡住。"""
+        w = self._window(-2, -1)
+        self.assertFalse(w.is_active())
+        self.assertIsNone(self.W.current())
+
+    # --- 擋人 ---
+
+    def test_without_a_window_everything_is_normal(self):
+        self.client.login(username='clerk_mt', password='pass12345')
+        self.assertNotEqual(self.client.get('/dashboard/').status_code, 503)
+
+    def test_during_maintenance_ordinary_users_get_the_page(self):
+        self._window(-1, 1)
+        self.client.login(username='clerk_mt', password='pass12345')
+        resp = self.client.get('/dashboard/')
+        self.assertEqual(resp.status_code, 503)
+        self.assertTemplateUsed(resp, 'maintenance.html')
+        self.assertContains(resp, '系統維護中', status_code=503)
+        self.assertIn('Retry-After', resp)
+
+    def test_superuser_passes_through(self):
+        self._window(-1, 1)
+        self.client.login(username='boss_mt', password='pass12345')
+        self.assertNotEqual(self.client.get('/dashboard/').status_code, 503)
+
+    def test_admin_group_passes_through(self):
+        self._window(-1, 1)
+        self.clerk.groups.add(self.admin_group)
+        self.client.login(username='clerk_mt', password='pass12345')
+        self.assertNotEqual(self.client.get('/dashboard/').status_code, 503)
+
+    def test_login_page_stays_open(self):
+        """擋掉登入頁的話，維護完就沒人進得來了。"""
+        self._window(-1, 1)
+        self.assertEqual(self.client.get('/accounts/login/').status_code, 200)
+
+    def test_the_maintenance_admin_page_stays_open(self):
+        self._window(-1, 1)
+        self.client.login(username='boss_mt', password='pass12345')
+        self.assertEqual(self.client.get('/dashboard/maintenance/').status_code, 200)
+
+    def test_punching_is_stopped_too(self):
+        """這次選的是全部停掉，RFID 打卡也要擋。"""
+        self._window(-1, 1)
+        resp = self.client.post('/dashboard/rfid/checkin/', {'rfid_uid': 'X'})
+        self.assertEqual(resp.status_code, 503)
+        self.assertFalse(resp.json()['ok'])
+        self.assertTrue(resp.json()['maintenance'])
+        # 讀卡機彈窗讀的是 message，沒帶的話刷卡的人會看到「打卡完成」
+        self.assertIn('維護', resp.json()['message'])
+
+    def test_liff_endpoints_answer_json_not_html(self):
+        """回 HTML 的話前端會噴解析錯誤，使用者只看到一片空白。"""
+        self._window(-1, 1)
+        resp = self.client.post('/liff/overtime/list/', '{}',
+                                content_type='application/json')
+        self.assertEqual(resp.status_code, 503)
+        self.assertIn('維護', resp.json()['error'])
+
+    @patch('linebot.v3.messaging.MessagingApi.reply_message')
+    def test_line_webhook_answers_200_so_line_does_not_retry(self, mock_reply):
+        """回 503 的話 LINE 會一直重試，維護結束再一次全部灌進來。"""
+        self._window(-1, 1)
+        resp = self.client.post(
+            '/attendance/webhook/',
+            json.dumps({'events': [{'replyToken': 'tok', 'type': 'message'}]}),
+            content_type='application/json', HTTP_X_LINE_SIGNATURE='x')
+        self.assertEqual(resp.status_code, 200)
+
+    # --- 後台橫幅 ---
+
+    def test_upcoming_window_shows_the_banner(self):
+        self._window(2, 3, notice_hours=24)
+        self.client.login(username='boss_mt', password='pass12345')
+        resp = self.client.get('/dashboard/')
+        self.assertContains(resp, '系統將於')
+        self.assertIsNotNone(resp.context['maintenance_upcoming'])
+
+    def test_no_banner_outside_the_notice_window(self):
+        self._window(100, 101, notice_hours=24)
+        self.client.login(username='boss_mt', password='pass12345')
+        resp = self.client.get('/dashboard/')
+        self.assertIsNone(resp.context.get('maintenance_upcoming'))
+
+    def test_active_window_shows_the_in_progress_banner_to_admins(self):
+        self._window(-1, 1)
+        self.client.login(username='boss_mt', password='pass12345')
+        resp = self.client.get('/dashboard/')
+        self.assertContains(resp, '維護進行中')
+
+    # --- 排定與結束 ---
+
+    def test_scheduling_from_the_dashboard(self):
+        self.client.login(username='boss_mt', password='pass12345')
+        start = (self.now + timedelta(days=1)).astimezone(
+            timezone.get_current_timezone())
+        resp = self.client.post('/dashboard/maintenance/', {
+            'starts_at': start.strftime('%Y-%m-%dT%H:%M'),
+            'ends_at': (start + timedelta(hours=2)).strftime('%Y-%m-%dT%H:%M'),
+            'reason': '資料庫維護', 'notice_hours': '6',
+        })
+        self.assertEqual(resp.status_code, 302)
+        w = self.W.objects.get()
+        self.assertEqual(w.reason, '資料庫維護')
+        self.assertEqual(w.notice_hours, 6)
+        self.assertEqual(w.created_by, self.boss)
+
+    def test_end_time_must_be_after_start(self):
+        self.client.login(username='boss_mt', password='pass12345')
+        start = (self.now + timedelta(days=1)).astimezone(
+            timezone.get_current_timezone())
+        resp = self.client.post('/dashboard/maintenance/', {
+            'starts_at': start.strftime('%Y-%m-%dT%H:%M'),
+            'ends_at': (start - timedelta(hours=1)).strftime('%Y-%m-%dT%H:%M'),
+        }, follow=True)
+        self.assertEqual(self.W.objects.count(), 0)
+        self.assertTrue(any('晚於' in str(m) for m in resp.context['messages']))
+
+    def test_ending_early_keeps_the_record(self):
+        w = self._window(-1, 1)
+        self.client.login(username='boss_mt', password='pass12345')
+        self.client.post('/dashboard/maintenance/',
+                         {'action': 'end_now', 'pk': w.pk})
+        w.refresh_from_db()
+        self.assertFalse(w.is_active())
+        self.assertFalse(w.cancelled)        # 做過的維護要留著，不是取消
+        self.assertIsNone(self.W.current())
+
+    def test_cancelling_a_scheduled_one(self):
+        w = self._window(5, 6)
+        self.client.login(username='boss_mt', password='pass12345')
+        self.client.post('/dashboard/maintenance/', {'action': 'cancel', 'pk': w.pk})
+        w.refresh_from_db()
+        self.assertTrue(w.cancelled)
+
+    def test_only_admins_can_schedule(self):
+        self.client.login(username='clerk_mt', password='pass12345')
+        resp = self.client.get('/dashboard/maintenance/')
+        self.assertNotEqual(resp.status_code, 200)
+
+    def test_only_one_query_per_request_when_nothing_is_scheduled(self):
+        """沒排維護也會每個請求查一次，所以不能讓它變成三次。"""
+        from django.db import connection
+        from django.test.utils import CaptureQueriesContext
+        self.client.login(username='boss_mt', password='pass12345')
+        self.client.get('/dashboard/')          # 暖機
+        with CaptureQueriesContext(connection) as ctx:
+            self.client.get('/dashboard/')
+        hits = [q for q in ctx if 'maintenancewindow' in q['sql'].lower()]
+        self.assertEqual(len(hits), 1, [q['sql'] for q in hits])

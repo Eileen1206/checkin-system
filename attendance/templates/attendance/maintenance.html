@@ -1,0 +1,137 @@
+{% extends "attendance/base.html" %}
+{% block title %}系統維護{% endblock %}
+{% block page_title %}系統維護{% endblock %}
+
+{% block content %}
+<div class="space-y-5 max-w-3xl">
+
+  {% if current %}
+  <div class="px-5 py-4 rounded-2xl bg-[#B0382A] text-white">
+    <p class="font-semibold">維護進行中</p>
+    <p class="text-sm mt-1 text-white/85">
+      {{ current.starts_at|date:"n/j H:i" }} – {{ current.ends_at|date:"n/j H:i" }}
+      {% if current.reason %}・{{ current.reason }}{% endif %}
+    </p>
+    <p class="text-xs mt-2 text-white/70">
+      員工現在看到的是維護畫面，打卡也停掉了。只有 admin 和超級使用者進得來。
+    </p>
+    <form method="post" class="mt-3">
+      {% csrf_token %}
+      <input type="hidden" name="action" value="end_now">
+      <input type="hidden" name="pk" value="{{ current.pk }}">
+      <button class="px-4 py-2 bg-white text-[#B0382A] rounded-xl text-sm font-medium hover:bg-white/90">
+        立即結束維護
+      </button>
+    </form>
+  </div>
+  {% elif next_up %}
+  <div class="px-5 py-4 rounded-2xl bg-[#FBF3D8] border border-[#E0C64F] text-[#7A5E12]">
+    <p class="font-semibold text-sm">已排定維護，預告中</p>
+    <p class="text-sm mt-1">
+      {{ next_up.starts_at|date:"n/j（D）H:i" }} 起，約 {{ next_up.minutes_long }} 分鐘
+      {% if next_up.reason %}・{{ next_up.reason }}{% endif %}
+    </p>
+  </div>
+  {% endif %}
+
+  {# ── 排定新的維護 ── #}
+  <div class="bg-white rounded-2xl shadow-sm border border-gray-100 p-6">
+    <h2 class="font-bold text-gray-800 mb-1">排定維護時段</h2>
+    <p class="text-xs text-gray-400 mb-5">
+      時間一到整個系統會停掉，包含打卡。只有 admin 群組與超級使用者不受影響。
+      忘了關也沒關係 —— 到結束時間會自己恢復。
+    </p>
+
+    <form method="post" class="space-y-4">
+      {% csrf_token %}
+      <div class="grid sm:grid-cols-2 gap-4">
+        <div>
+          <label class="block text-sm font-medium text-gray-700 mb-1.5">開始時間</label>
+          <input type="datetime-local" name="starts_at" required
+            class="w-full px-3 py-2.5 border border-gray-200 rounded-xl text-sm focus:outline-none focus:ring-2 focus:ring-gray-300">
+        </div>
+        <div>
+          <label class="block text-sm font-medium text-gray-700 mb-1.5">結束時間</label>
+          <input type="datetime-local" name="ends_at" required
+            class="w-full px-3 py-2.5 border border-gray-200 rounded-xl text-sm focus:outline-none focus:ring-2 focus:ring-gray-300">
+        </div>
+      </div>
+
+      <div class="grid sm:grid-cols-2 gap-4">
+        <div>
+          <label class="block text-sm font-medium text-gray-700 mb-1.5">維護項目</label>
+          <input type="text" name="reason" maxlength="100" placeholder="例如：系統更新"
+            class="w-full px-3 py-2.5 border border-gray-200 rounded-xl text-sm focus:outline-none focus:ring-2 focus:ring-gray-300">
+        </div>
+        <div>
+          <label class="block text-sm font-medium text-gray-700 mb-1.5">提前幾小時開始預告</label>
+          <input type="number" name="notice_hours" value="24" min="0" max="720"
+            class="w-full px-3 py-2.5 border border-gray-200 rounded-xl text-sm focus:outline-none focus:ring-2 focus:ring-gray-300">
+          <p class="text-xs text-gray-400 mt-1">後台每一頁頂部會出現預告橫幅</p>
+        </div>
+      </div>
+
+      <button type="submit"
+        class="px-5 py-2.5 bg-[#5E6E5E] text-white rounded-xl text-sm hover:bg-[#4A5A4A]">
+        排定
+      </button>
+    </form>
+  </div>
+
+  {# ── 已排定與歷史 ── #}
+  <div class="bg-white rounded-2xl shadow-sm border border-gray-100 overflow-hidden">
+    <div class="px-6 py-4 border-b border-gray-100">
+      <h2 class="font-bold text-gray-800">維護紀錄</h2>
+    </div>
+
+    {% if windows %}
+    <table class="w-full text-sm">
+      <thead>
+        <tr class="text-xs text-gray-400 border-b border-gray-100">
+          <th class="px-6 py-2 text-left font-medium">時間</th>
+          <th class="px-3 py-2 text-left font-medium">項目</th>
+          <th class="px-3 py-2 text-left font-medium">狀態</th>
+          <th class="px-6 py-2 text-right font-medium"></th>
+        </tr>
+      </thead>
+      <tbody class="divide-y divide-gray-50">
+        {% for w in windows %}
+        <tr class="{% if w.state == 'active' %}bg-[#F6E4E0]/40{% elif w.state == 'cancelled' or w.state == 'past' %}text-gray-400{% endif %}">
+          <td class="px-6 py-3">
+            {{ w.starts_at|date:"Y/n/j H:i" }} – {{ w.ends_at|date:"H:i" }}
+            <span class="text-xs text-gray-400 ml-1">（{{ w.minutes_long }} 分）</span>
+          </td>
+          <td class="px-3 py-3">{{ w.reason|default:"—" }}</td>
+          <td class="px-3 py-3">
+            {% if w.state == 'active' %}
+              <span class="px-2 py-0.5 rounded-full text-xs bg-[#B0382A] text-white">進行中</span>
+            {% elif w.state == 'upcoming' %}
+              <span class="px-2 py-0.5 rounded-full text-xs bg-[#FBF3D8] text-[#7A5E12]">預告中</span>
+            {% elif w.state == 'scheduled' %}
+              <span class="px-2 py-0.5 rounded-full text-xs bg-gray-100 text-gray-600">已排定</span>
+            {% elif w.state == 'cancelled' %}
+              <span class="px-2 py-0.5 rounded-full text-xs bg-gray-100 text-gray-400">已取消</span>
+            {% else %}
+              <span class="px-2 py-0.5 rounded-full text-xs bg-gray-100 text-gray-400">已結束</span>
+            {% endif %}
+          </td>
+          <td class="px-6 py-3 text-right">
+            {% if w.state == 'upcoming' or w.state == 'scheduled' %}
+            <form method="post" onsubmit="return confirm('確定取消這個維護時段？');">
+              {% csrf_token %}
+              <input type="hidden" name="action" value="cancel">
+              <input type="hidden" name="pk" value="{{ w.pk }}">
+              <button class="text-xs text-gray-500 hover:text-[#B0382A]">取消</button>
+            </form>
+            {% endif %}
+          </td>
+        </tr>
+        {% endfor %}
+      </tbody>
+    </table>
+    {% else %}
+    <div class="px-6 py-10 text-center text-sm text-gray-400">還沒排過維護</div>
+    {% endif %}
+  </div>
+</div>
+{% endblock %}

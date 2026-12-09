@@ -1,5 +1,5 @@
 import uuid
-from datetime import date as date_cls
+from datetime import date as date_cls, timedelta
 from django.db import models
 from django.contrib.auth.models import User
 from django.utils import timezone
@@ -803,3 +803,82 @@ class AttendanceDispute(models.Model):
 
     def __str__(self):
         return f'{self.employee.employee_id} {self.date} {self.get_status_display()}'
+
+
+class MaintenanceWindow(models.Model):
+    """排定的系統維護時段。
+
+    排定之後後台會出現預告橫幅；時間一到整個系統（含打卡）停掉，改顯示
+    維護畫面。只有 admin 群組與超級使用者能照常進出，不然維護完沒人能把
+    它關掉。
+
+    不需要手動開關「維護中」—— 狀態一律從現在時間與起訖時間推算，
+    萬一忘了關，時間到就自己結束。
+    """
+    starts_at = models.DateTimeField('開始時間')
+    ends_at = models.DateTimeField('結束時間')
+    reason = models.CharField('維護項目', max_length=100, blank=True,
+                              help_text='例如：系統更新、資料庫維護')
+    notice_hours = models.PositiveIntegerField(
+        '提前幾小時預告', default=24,
+        help_text='後台橫幅會在開始前這麼多小時出現')
+    cancelled = models.BooleanField('已取消', default=False)
+    created_at = models.DateTimeField('建立時間', auto_now_add=True)
+    created_by = models.ForeignKey(User, on_delete=models.SET_NULL, null=True,
+                                   blank=True, related_name='maintenance_windows',
+                                   verbose_name='建立者')
+
+    class Meta:
+        verbose_name = '維護時段'
+        verbose_name_plural = '維護時段'
+        ordering = ['-starts_at']
+
+    def __str__(self):
+        return f'{self.starts_at:%Y-%m-%d %H:%M}–{self.ends_at:%H:%M} {self.reason}'
+
+    def clean(self):
+        from django.core.exceptions import ValidationError
+        if self.ends_at and self.starts_at and self.ends_at <= self.starts_at:
+            raise ValidationError({'ends_at': '結束時間要晚於開始時間。'})
+
+    # ── 狀態一律算出來，不存欄位 ──
+
+    def is_active(self, now=None):
+        now = now or timezone.now()
+        return not self.cancelled and self.starts_at <= now < self.ends_at
+
+    def is_upcoming(self, now=None):
+        """在預告期間內、還沒開始。"""
+        now = now or timezone.now()
+        if self.cancelled or now >= self.starts_at:
+            return False
+        return self.starts_at - now <= timedelta(hours=self.notice_hours)
+
+    @property
+    def minutes_long(self):
+        return int((self.ends_at - self.starts_at).total_seconds() // 60)
+
+    @classmethod
+    def current(cls, now=None):
+        """現在正在維護的那一筆，沒有就 None。"""
+        return cls.relevant(now)[0]
+
+    @classmethod
+    def upcoming(cls, now=None):
+        """下一筆在預告期間內的維護，沒有就 None。"""
+        return cls.relevant(now)[1]
+
+    @classmethod
+    def relevant(cls, now=None):
+        """回傳 (進行中的, 預告中的)。
+
+        中介層與頂部橫幅都要這兩個，分開查就是每個請求三次。這裡一次撈完
+        未結束的幾筆，剩下在記憶體裡判斷。
+        """
+        now = now or timezone.now()
+        rows = list(cls.objects.filter(cancelled=False, ends_at__gt=now)
+                    .order_by('starts_at')[:5])
+        active = next((w for w in rows if w.starts_at <= now), None)
+        soon = next((w for w in rows
+                     if w.starts_at > now and w.is_upcoming(now)), None)
+        return active, soon

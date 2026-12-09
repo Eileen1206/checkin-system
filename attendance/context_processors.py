@@ -19,3 +19,24 @@ def user_permissions(request):
         'is_admin_or_finance': is_admin_or_finance,
         'pending_counts': pending_counts,
     }
+
+def maintenance_banner(request):
+    """後台每一頁的維護預告／進行中橫幅。
+
+    只對登入後台的人查 —— LINE webhook、LIFF 這些不會進到樣板，
+    不要白白多一次查詢。
+    """
+    user = getattr(request, 'user', None)
+    if not (user and user.is_authenticated):
+        return {}
+
+    # 中介層已經查過了，這裡只負責取用
+    if hasattr(request, 'maintenance_active'):
+        active, soon = request.maintenance_active, request.maintenance_upcoming
+    else:
+        from .models import MaintenanceWindow
+        active, soon = MaintenanceWindow.relevant()
+
+    if active:
+        return {'maintenance_active': active}
+    return {'maintenance_upcoming': soon}
