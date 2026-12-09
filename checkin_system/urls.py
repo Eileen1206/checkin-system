@@ -3,7 +3,7 @@ from django.contrib import admin
 from django.contrib.auth.views import LoginView
 from django.urls import path, include
 from django.views.generic import RedirectView
-from attendance import liff_views
+from attendance import health, liff_views
 
 handler404 = 'django.views.defaults.page_not_found'
 handler500 = 'django.views.defaults.server_error'
@@ -12,6 +12,8 @@ handler500 = 'django.views.defaults.server_error'
 _idle_minutes = max(getattr(settings, 'ADMIN_SESSION_IDLE_SECONDS', 1800) // 60, 1)
 
 urlpatterns = [
+    # 健康檢查要排在最前面，而且不經過任何需要登入／維護判斷的東西
+    path('healthz', health.healthz, name='healthz'),
     path('admin/', admin.site.urls),
     # 擺在 auth.urls 之前蓋掉內建的 login，名稱仍是 'login'
     path('accounts/login/',
@@ -28,6 +30,10 @@ urlpatterns = [
     path('liff/delivery/start/',  liff_views.liff_delivery_start,  name='liff_delivery_start'),
     path('liff/delivery/finish/', liff_views.liff_delivery_finish, name='liff_delivery_finish'),
     path('liff/delivery/report-location/', liff_views.liff_report_location, name='liff_report_location'),
+    path('liff/overtime/', liff_views.liff_overtime_page, name='liff_overtime'),
+    path('liff/overtime/list/', liff_views.liff_overtime_list, name='liff_overtime_list'),
+    path('liff/overtime/submit/', liff_views.liff_overtime_submit, name='liff_overtime_submit'),
+    path('liff/overtime/dispute/', liff_views.liff_dispute_submit, name='liff_dispute_submit'),
     path('liff/gps/check-consent/',  liff_views.liff_check_consent, name='liff_check_consent'),
     path('liff/gps/consent/',        liff_views.liff_gps_consent,   name='liff_gps_consent'),
     path('', RedirectView.as_view(url='/dashboard/', permanent=False)),

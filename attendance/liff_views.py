@@ -334,3 +334,201 @@ def liff_gps_consent(request):
     )
 
     return JsonResponse({'ok': True, 'version': version})
+
+
+# ═══════════════════ 加班申請（整月一覽，勾選後一起送出）═══════════════════
+
+def _employee_from_line(data):
+    """LIFF 的身分來源與既有端點一致：LINE profile 的 userId。"""
+    uid = (data.get('line_user_id') or '').strip()
+    if not uid:
+        return None, uid
+    return Employee.objects.filter(line_user_id=uid).first(), uid
+
+
+def liff_overtime_page(request):
+    """LIFF 頁面：這個月的加班一覽，勾選要申請的日子一次送出。"""
+    return render(request, 'liff/overtime.html', {
+        'liff_id': settings.LIFF_OVERTIME_ID,
+    })
+
+
+@csrf_exempt
+def liff_overtime_list(request):
+    """POST：回傳某月的加班一覽。不帶年月就給當月。"""
+    if request.method != 'POST':
+        return JsonResponse({'ok': False}, status=405)
+
+    from django.utils import timezone as tz
+    from .utils import overtime as ot
+
+    data = json.loads(request.body or '{}')
+    emp, uid = _employee_from_line(data)
+    if not emp:
+        return JsonResponse({'ok': False, 'error': '查無此員工，請先綁定 LINE。'})
+
+    today = tz.localdate()
+    try:
+        year = int(data.get('year') or today.year)
+        month = int(data.get('month') or today.month)
+    except (TypeError, ValueError):
+        year, month = today.year, today.month
+    if not 1 <= month <= 12:
+        year, month = today.year, today.month
+
+    view = ot.month_view(emp, year, month, today)
+    view.update({
+        'ok': True,
+        'name': emp.user.get_full_name() or emp.user.username,
+        'is_current_month': (year, month) == (today.year, today.month),
+    })
+    return JsonResponse(view)
+
+
+@csrf_exempt
+def liff_overtime_submit(request):
+    """POST：一次送出多天的加班申請。
+
+    每一天都重新驗一次範圍與時數，不信前端送來的數字。
+    """
+    if request.method != 'POST':
+        return JsonResponse({'ok': False}, status=405)
+
+    from datetime import datetime as _dt
+    from .models import OvertimeRequest
+    from .utils import overtime as ot, payroll
+    from . import line_overtime
+
+    data = json.loads(request.body or '{}')
+    emp, uid = _employee_from_line(data)
+    if not emp:
+        return JsonResponse({'ok': False, 'error': '查無此員工，請先綁定 LINE。'})
+
+    dates = data.get('dates') or []
+    if not isinstance(dates, list) or not dates:
+        return JsonResponse({'ok': False, 'error': '沒有選擇任何日期。'})
+    if len(dates) > 31:
+        return JsonResponse({'ok': False, 'error': '一次最多 31 天。'})
+
+    created, rejected = [], []
+    for raw in dates:
+        try:
+            d = _dt.strptime(str(raw), '%Y-%m-%d').date()
+        except ValueError:
+            rejected.append({'date': str(raw), 'reason': '日期格式錯誤'})
+            continue
+
+        ok, reason = ot.can_file(emp, d)
+        if not ok:
+            rejected.append({'date': str(d), 'reason': reason})
+            continue
+
+        cls, minutes = payroll.overtime_minutes(emp, d)
+        if not payroll.worth_filing(minutes):
+            reason = ('這天沒有加班時數' if minutes <= 0 else
+                      f'超時未滿 {payroll.filing_threshold_minutes()} 分鐘，不需要申請')
+            rejected.append({'date': str(d), 'reason': reason})
+            continue
+
+        req, is_new = OvertimeRequest.objects.get_or_create(
+            employee=emp, date=d,
+            defaults={'day_class': cls, 'detected_minutes': minutes,
+                      'minutes': minutes, 'source': 'line'},
+        )
+        if is_new:
+            created.append(req)
+        else:
+            rejected.append({'date': str(d), 'reason': '已經申請過了'})
+
+    if created:
+        line_overtime.notify_manager_batch(created)
+
+    return JsonResponse({
+        'ok': True,
+        'created': [{'date': str(r.date), 'hm': r.hm} for r in created],
+        'rejected': rejected,
+    })
+
+
+@csrf_exempt
+def liff_dispute_submit(request):
+    """POST：對某天的工時提出異議。
+
+    日期不限於有加班的那幾天 —— 忘記打下班卡的話那天工時算 0、
+    根本不會出現在清單上，那正是最需要反映的情況。
+    """
+    from datetime import datetime as _dt
+    from django.utils import timezone as tz
+    from .models import AttendanceDispute
+    from .utils import overtime as ot
+
+    if request.method != 'POST':
+        return JsonResponse({'ok': False}, status=405)
+
+    data = json.loads(request.body or '{}')
+    emp, uid = _employee_from_line(data)
+    if not emp:
+        return JsonResponse({'ok': False, 'error': '查無此員工，請先綁定 LINE。'})
+
+    message = (data.get('message') or '').strip()
+    if len(message) < 5:
+        return JsonResponse({'ok': False, 'error': '請多寫一點，讓老闆知道實際狀況。'})
+    if len(message) > 500:
+        return JsonResponse({'ok': False, 'error': '說明太長了，請精簡到 500 字以內。'})
+
+    try:
+        d = _dt.strptime(str(data.get('date', '')), '%Y-%m-%d').date()
+    except ValueError:
+        return JsonResponse({'ok': False, 'error': '請選擇日期。'})
+
+    today = tz.localdate()
+    if d > today:
+        return JsonResponse({'ok': False, 'error': '還沒到的日子沒辦法提異議。'})
+    if (today - d).days > 92:
+        return JsonResponse({'ok': False, 'error': '只能反映最近三個月內的日子。'})
+
+    if AttendanceDispute.objects.filter(
+            employee=emp, date=d,
+            status=AttendanceDispute.STATUS_PENDING).exists():
+        return JsonResponse({'ok': False,
+                             'error': f'{d} 已經提過異議，老闆還在處理中。'})
+
+    dispute = AttendanceDispute.objects.create(
+        employee=emp, date=d, message=message)
+    _notify_manager_dispute(dispute, locked=ot.is_locked(emp, d.year, d.month))
+    return JsonResponse({'ok': True, 'date': str(d)})
+
+
+def _notify_manager_dispute(dispute, locked=False):
+    from django.conf import settings as st
+    from . import line_ui
+    from .utils import line_push, payroll
+
+    manager_id = getattr(st, 'MANAGER_LINE_USER_ID', '')
+    if not manager_id:
+        return
+
+    emp = dispute.employee
+    name = emp.user.get_full_name() or emp.user.username
+    cls, minutes = payroll.overtime_minutes(emp, dispute.date)
+    body = [
+        line_ui.text(f'{name}　工時有異議', size='lg', weight='bold'),
+        line_ui.text(f'{line_ui.fmt_date(dispute.date)}　{cls}',
+                     size='sm', color=line_ui.COLOR_MUTED),
+        {'type': 'separator', 'margin': 'md'},
+        line_ui.text(f'系統目前算出的加班：{payroll.fmt_hm(minutes) if minutes else "0"}',
+                     size='sm'),
+        line_ui.text(f'員工說明：{dispute.message[:120]}', size='sm'),
+    ]
+    if locked:
+        body.append(line_ui.text('⚠ 該月已結算鎖定，要改金額需先解鎖。',
+                                 size='xs', color=line_ui.COLOR_OVERTIME))
+    body.append(line_ui.text('請到後台的「待處理事項」處理。',
+                             size='xs', color=line_ui.COLOR_MUTED))
+
+    line_push.push_once(
+        manager_id,
+        [line_ui.flex(f'{name} 對 {dispute.date} 的工時有異議',
+                      line_ui.bubble('工時異議', line_ui.COLOR_LEAVE, body, []))],
+        dedupe_key=f'dispute_{dispute.pk}',
+    )

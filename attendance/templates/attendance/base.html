@@ -171,8 +171,12 @@
             {# 出勤 #}
             <p class="nav-section">出勤</p>
             <a href="{% url 'reports:report' %}"
-               class="nav-item {% if 'report' in request.resolver_match.url_name %}active{% endif %}">
+               class="nav-item {% if request.resolver_match.url_name == 'report' %}active{% endif %}">
                 <i class="fa-solid fa-chart-bar"></i> 出勤報表
+            </a>
+            <a href="{% url 'reports:weekly' %}"
+               class="nav-item {% if request.resolver_match.url_name == 'weekly' %}active{% endif %}">
+                <i class="fa-solid fa-table-list"></i> 出勤週表
             </a>
 
             {# 送貨 #}
@@ -247,6 +251,11 @@
                 <i class="fa-solid fa-chart-pie"></i> 客戶分析
             </a>
 
+            <a href="{% url 'dashboard:maintenance' %}"
+               class="nav-item {% if request.resolver_match.url_name == 'maintenance' %}active{% endif %}">
+                <i class="fa-solid fa-screwdriver-wrench"></i> 系統維護
+            </a>
+
             {# 其他 #}
             <p class="nav-section">其他</p>
             <a href="{% url 'dashboard:location_correction_list' %}"
@@ -314,6 +323,43 @@
 
         {# 頁面內容 #}
         <main class="flex-1 px-6 py-5 pb-24 lg:pb-5">
+            {# 維護預告／進行中。排定之後每一頁都看得到，不會漏掉 #}
+            {% if maintenance_active %}
+            <div class="mb-5 px-5 py-3.5 rounded-2xl bg-[#B0382A] text-white flex items-start gap-3 flex-wrap">
+                <i class="fa-solid fa-screwdriver-wrench mt-0.5"></i>
+                <div class="flex-1 min-w-[220px]">
+                    <p class="text-sm font-semibold">維護進行中，員工端已停止服務</p>
+                    <p class="text-xs text-white/80 mt-0.5">
+                        預計 {{ maintenance_active.ends_at|date:"n/j H:i" }} 恢復
+                        {% if maintenance_active.reason %}・{{ maintenance_active.reason }}{% endif %}
+                        　只有你們進得來，打卡也停掉了。
+                    </p>
+                </div>
+                <a href="{% url 'dashboard:maintenance' %}"
+                   class="px-3 py-1.5 bg-white text-[#B0382A] rounded-xl text-xs font-medium hover:bg-white/90 whitespace-nowrap">
+                    管理維護
+                </a>
+            </div>
+            {% elif maintenance_upcoming %}
+            <div class="mb-5 px-5 py-3.5 rounded-2xl bg-[#FBF3D8] border border-[#E0C64F] text-[#7A5E12] flex items-start gap-3 flex-wrap">
+                <i class="fa-solid fa-clock mt-0.5"></i>
+                <div class="flex-1 min-w-[220px]">
+                    <p class="text-sm font-semibold">
+                        系統將於 {{ maintenance_upcoming.starts_at|date:"n 月 j 日（D）H:i" }} 起維護
+                    </p>
+                    <p class="text-xs mt-0.5 opacity-80">
+                        約 {{ maintenance_upcoming.minutes_long }} 分鐘
+                        {% if maintenance_upcoming.reason %}・{{ maintenance_upcoming.reason }}{% endif %}
+                        　期間全系統暫停，包含打卡。
+                    </p>
+                </div>
+                <a href="{% url 'dashboard:maintenance' %}"
+                   class="px-3 py-1.5 border border-[#E0C64F] rounded-xl text-xs font-medium hover:bg-[#F5E9C4] whitespace-nowrap">
+                    查看
+                </a>
+            </div>
+            {% endif %}
+
             {% block content %}{% endblock %}
         </main>
     </div>

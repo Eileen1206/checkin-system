@@ -1,5 +1,5 @@
 import uuid
-from datetime import date as date_cls
+from datetime import date as date_cls, timedelta
 from django.db import models
 from django.contrib.auth.models import User
 from django.utils import timezone
@@ -34,6 +34,9 @@ class Employee(models.Model):
                                  help_text='用於週年制特休與年資計算')
     monthly_salary = models.DecimalField('月薪', max_digits=10, decimal_places=2, null=True, blank=True)
     hourly_rate = models.DecimalField('時薪', max_digits=8, decimal_places=2, null=True, blank=True)
+    job_allowance = models.DecimalField(
+        '職務津貼（每月固定）', max_digits=10, decimal_places=2, default=0,
+        help_text='每個月自動加進薪資，不用逐月補登。臨時性的加給仍走「特殊加給」')
     fuel_daily_allowance = models.DecimalField('每日油費補貼', max_digits=8, decimal_places=2, default=0)
     is_delivery = models.BooleanField('是否為送貨員', default=False)
     labor_insurance_amount = models.DecimalField('勞保自負月額', max_digits=8, decimal_places=2, null=True, blank=True)
@@ -357,6 +360,9 @@ class OvertimeRequest(models.Model):
                               default=STATUS_PENDING)
     source = models.CharField('來源', max_length=10, choices=SOURCE_CHOICES, default='line')
     requested_at = models.DateTimeField('申請時間', auto_now_add=True)
+    revision = models.PositiveIntegerField(
+        '已決定次數', default=0,
+        help_text='每次核准／拒絕都加一。通知的去重鍵帶著它，改判才通知得到員工')
     processed_at = models.DateTimeField('處理時間', null=True, blank=True)
     processed_by = models.ForeignKey(User, on_delete=models.SET_NULL, null=True, blank=True,
                                      related_name='processed_overtime', verbose_name='處理者')
@@ -502,7 +508,9 @@ class PayrollRecord(models.Model):
     # 金額（結算當下的數字，一律整數元）
     base = models.IntegerField('底薪', default=0)
     maintenance = models.IntegerField('保養費（車油錢）', default=0)
-    allowance = models.IntegerField('勞務加給', default=0)
+    allowance = models.IntegerField('加給合計', default=0)
+    job_allowance = models.IntegerField('其中：職務津貼', default=0,
+                                        help_text='結算當下的固定職務津貼，之後改薪資不影響已結算的月份')
     overtime = models.IntegerField('加班費', default=0)
     deduction = models.IntegerField('勞健保扣除', default=0)
     total = models.IntegerField('實領', default=0)
@@ -762,3 +770,123 @@ class GpsConsentLog(models.Model):
 
     def __str__(self):
         return f'{self.employee} 同意 {self.consent_version} @ {self.consented_at.strftime("%Y-%m-%d %H:%M")}'
+
+
+class AttendanceDispute(models.Model):
+    """員工對某天的工時／加班有異議。
+
+    系統的時數全部從打卡算出來，所以打卡本身錯了（最常見是忘記打下班卡，
+    那天工時直接算 0、也不會出現在加班清單上）員工就沒有別的管道反映。
+    這張表就是那個管道：指定日期、寫清楚實際狀況，老闆去把打卡補正。
+
+    不直接改金額 —— 更正打卡之後時數自然就對了，這樣稽核軌跡才完整。
+    """
+    STATUS_PENDING = 'pending'
+    STATUS_RESOLVED = 'resolved'
+    STATUS_DISMISSED = 'dismissed'
+    STATUS_CHOICES = [
+        (STATUS_PENDING, '待處理'),
+        (STATUS_RESOLVED, '已處理'),
+        (STATUS_DISMISSED, '不受理'),
+    ]
+
+    employee = models.ForeignKey(Employee, on_delete=models.CASCADE,
+                                 related_name='disputes', verbose_name='員工')
+    date = models.DateField('日期')
+    message = models.TextField('員工說明')
+    status = models.CharField('狀態', max_length=10,
+                              choices=STATUS_CHOICES, default=STATUS_PENDING)
+    created_at = models.DateTimeField('提出時間', auto_now_add=True)
+    reply = models.TextField('回覆', blank=True)
+    handled_at = models.DateTimeField('處理時間', null=True, blank=True)
+    handled_by = models.ForeignKey(User, on_delete=models.SET_NULL, null=True,
+                                   blank=True, related_name='handled_disputes',
+                                   verbose_name='處理人')
+
+    class Meta:
+        verbose_name = '工時異議'
+        verbose_name_plural = '工時異議'
+        ordering = ['-created_at']
+        indexes = [models.Index(fields=['employee', 'date'])]
+
+    def __str__(self):
+        return f'{self.employee.employee_id} {self.date} {self.get_status_display()}'
+
+
+class MaintenanceWindow(models.Model):
+    """排定的系統維護時段。
+
+    排定之後後台會出現預告橫幅；時間一到整個系統（含打卡）停掉，改顯示
+    維護畫面。只有 admin 群組與超級使用者能照常進出，不然維護完沒人能把
+    它關掉。
+
+    不需要手動開關「維護中」—— 狀態一律從現在時間與起訖時間推算，
+    萬一忘了關，時間到就自己結束。
+    """
+    starts_at = models.DateTimeField('開始時間')
+    ends_at = models.DateTimeField('結束時間')
+    reason = models.CharField('維護項目', max_length=100, blank=True,
+                              help_text='例如：系統更新、資料庫維護')
+    notice_hours = models.PositiveIntegerField(
+        '提前幾小時預告', default=24,
+        help_text='後台橫幅會在開始前這麼多小時出現')
+    cancelled = models.BooleanField('已取消', default=False)
+    created_at = models.DateTimeField('建立時間', auto_now_add=True)
+    created_by = models.ForeignKey(User, on_delete=models.SET_NULL, null=True,
+                                   blank=True, related_name='maintenance_windows',
+                                   verbose_name='建立者')
+
+    class Meta:
+        verbose_name = '維護時段'
+        verbose_name_plural = '維護時段'
+        ordering = ['-starts_at']
+
+    def __str__(self):
+        return f'{self.starts_at:%Y-%m-%d %H:%M}–{self.ends_at:%H:%M} {self.reason}'
+
+    def clean(self):
+        from django.core.exceptions import ValidationError
+        if self.ends_at and self.starts_at and self.ends_at <= self.starts_at:
+            raise ValidationError({'ends_at': '結束時間要晚於開始時間。'})
+
+    # ── 狀態一律算出來，不存欄位 ──
+
+    def is_active(self, now=None):
+        now = now or timezone.now()
+        return not self.cancelled and self.starts_at <= now < self.ends_at
+
+    def is_upcoming(self, now=None):
+        """在預告期間內、還沒開始。"""
+        now = now or timezone.now()
+        if self.cancelled or now >= self.starts_at:
+            return False
+        return self.starts_at - now <= timedelta(hours=self.notice_hours)
+
+    @property
+    def minutes_long(self):
+        return int((self.ends_at - self.starts_at).total_seconds() // 60)
+
+    @classmethod
+    def current(cls, now=None):
+        """現在正在維護的那一筆，沒有就 None。"""
+        return cls.relevant(now)[0]
+
+    @classmethod
+    def upcoming(cls, now=None):
+        """下一筆在預告期間內的維護，沒有就 None。"""
+        return cls.relevant(now)[1]
+
+    @classmethod
+    def relevant(cls, now=None):
+        """回傳 (進行中的, 預告中的)。
+
+        中介層與頂部橫幅都要這兩個，分開查就是每個請求三次。這裡一次撈完
+        未結束的幾筆，剩下在記憶體裡判斷。
+        """
+        now = now or timezone.now()
+        rows = list(cls.objects.filter(cancelled=False, ends_at__gt=now)
+                    .order_by('starts_at')[:5])
+        active = next((w for w in rows if w.starts_at <= now), None)
+        soon = next((w for w in rows
+                     if w.starts_at > now and w.is_upcoming(now)), None)
+        return active, soon

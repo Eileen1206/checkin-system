@@ -33,8 +33,15 @@
     <p class="text-lg font-bold text-teal-600">${{ result.overtime|floatformat:0 }}</p>
   </div>
   <div class="bg-white rounded-2xl shadow-sm border border-gray-100 p-4">
-    <p class="text-xs text-gray-400 mb-1">勞務加給</p>
+    <p class="text-xs text-gray-400 mb-1">加給</p>
     <p class="text-lg font-bold text-gray-800">${{ result.allowance|floatformat:0 }}</p>
+    {% if job_allowance and extra_allowance %}
+    <p class="text-[11px] text-gray-400 mt-0.5">
+      職務津貼 {{ job_allowance|floatformat:0 }}＋臨時 {{ extra_allowance|floatformat:0 }}
+    </p>
+    {% elif job_allowance %}
+    <p class="text-[11px] text-gray-400 mt-0.5">職務津貼（固定）</p>
+    {% endif %}
   </div>
   <div class="bg-white rounded-2xl shadow-sm border border-gray-100 p-4">
     <p class="text-xs text-gray-400 mb-1">扣除（勞健保）</p>
@@ -177,7 +184,7 @@
     <tbody class="divide-y divide-gray-50">
       {% for x in day_detail %}
       <tr class="hover:bg-amber-50/30
-        {% if x.incomplete %}bg-[#FBF3D8]/40{% elif x.half_break %}bg-[#F6E4E0]/40{% elif x.ot_unapplied_minutes and not x.ot_waived %}bg-[#F6E4E0]/40{% endif %}">
+        {% if x.incomplete %}bg-[#FBF3D8]/40{% elif x.half_break %}bg-[#F6E4E0]/40{% elif x.ot_flagged %}bg-[#F6E4E0]/40{% endif %}">
         <td class="px-5 py-2.5 text-gray-700">
           {{ x.date|date:"m/d" }}
           {% if x.late_minutes %}
@@ -207,23 +214,45 @@
         <td class="px-2 py-2.5 text-right text-gray-600">{{ x.hm }}</td>
         <td class="px-2 py-2.5 text-right text-gray-500">{% if x.base_amount %}{{ x.base_amount|floatformat:0 }}{% else %}—{% endif %}</td>
         <td class="px-2 py-2.5 text-right text-gray-500">
-          {% if x.ot_amount %}{{ x.ot_amount|floatformat:0 }}{% elif x.ot_waived %}<span class="text-xs text-gray-400">不計加成</span>{% elif not x.ot_unapplied_minutes %}—{% endif %}
-          {% if x.ot_unapplied_minutes and not x.ot_waived %}
+          {% if x.ot_amount %}{{ x.ot_amount|floatformat:0 }}{% elif not x.ot_flagged and x.ot_status == 'none' %}—{% endif %}
+
+          {% if x.ot_flagged %}
+            {# 還沒決定：標紅請老闆處理 #}
             <div class="text-[11px] text-[#B0382A] font-medium">超時 {{ x.ot_unapplied_hm }} 未申請</div>
-            <div class="flex gap-1 justify-end mt-1">
-              <form method="post" action="{% url 'dashboard:overtime_decide' emp.pk %}">
-                {% csrf_token %}
-                <input type="hidden" name="date" value="{{ x.date|date:'Y-m-d' }}">
-                <input type="hidden" name="action" value="approve">
-                <button class="px-1.5 py-0.5 rounded-md text-[11px] bg-teal-600 text-white hover:bg-teal-700">核准</button>
-              </form>
-              <form method="post" action="{% url 'dashboard:overtime_decide' emp.pk %}">
-                {% csrf_token %}
-                <input type="hidden" name="date" value="{{ x.date|date:'Y-m-d' }}">
-                <input type="hidden" name="action" value="deny">
-                <button class="px-1.5 py-0.5 rounded-md text-[11px] border border-gray-200 text-gray-500 hover:bg-gray-100">不計</button>
-              </form>
-            </div>
+          {% elif x.ot_status == 'approved' %}
+            <div class="text-[11px] text-[#2F3B2F]">已核准</div>
+          {% elif x.ot_status == 'denied' %}
+            <div class="text-[11px] text-gray-400">不計加成</div>
+          {% elif x.ot_status == 'pending' %}
+            <div class="text-[11px] text-[#9C8428]">待審核</div>
+          {% endif %}
+
+          {# 決定過的也留著操作 —— 審錯了要退得回來 #}
+          {% if x.ot_flagged or x.ot_status != 'none' %}
+          <div class="flex gap-1 justify-end mt-1">
+            {% if x.ot_status != 'approved' %}
+            <form method="post" action="{% url 'dashboard:overtime_decide' emp.pk %}"
+                  {% if x.ot_status != 'none' %}onsubmit="return confirm('{{ x.date|date:'n/j' }} 的加班改成「核准」？金額會重新計算。');"{% endif %}>
+              {% csrf_token %}
+              <input type="hidden" name="date" value="{{ x.date|date:'Y-m-d' }}">
+              <input type="hidden" name="action" value="approve">
+              <button class="px-1.5 py-0.5 rounded-md text-[11px] bg-teal-600 text-white hover:bg-teal-700">
+                {% if x.ot_status == 'none' %}核准{% else %}改為核准{% endif %}
+              </button>
+            </form>
+            {% endif %}
+            {% if x.ot_status != 'denied' %}
+            <form method="post" action="{% url 'dashboard:overtime_decide' emp.pk %}"
+                  {% if x.ot_status != 'none' %}onsubmit="return confirm('{{ x.date|date:'n/j' }} 的加班改成「不計加成」？時數仍照 ×1 計薪，但加班費會被扣掉。');"{% endif %}>
+              {% csrf_token %}
+              <input type="hidden" name="date" value="{{ x.date|date:'Y-m-d' }}">
+              <input type="hidden" name="action" value="deny">
+              <button class="px-1.5 py-0.5 rounded-md text-[11px] border border-gray-200 text-gray-500 hover:bg-gray-100">
+                {% if x.ot_status == 'none' %}不計{% else %}改為不計{% endif %}
+              </button>
+            </form>
+            {% endif %}
+          </div>
           {% endif %}
         </td>
         <td class="px-5 py-2.5 text-right font-semibold text-gray-800">{{ x.amount|floatformat:0 }}</td>

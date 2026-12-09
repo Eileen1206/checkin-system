@@ -1,3 +1,4 @@
+import json
 from unittest.mock import patch
 from django.test import TestCase, Client, override_settings
 from django.contrib.auth.models import User
@@ -3009,7 +3010,8 @@ class OvertimeManagerViewTest(TestCase):
         # 10 小時工時全部照 ×1 給，不是只給 8 小時
         self.assertEqual(r['base'], round(600 / 60 * 200))
 
-    def test_approve_on_locked_month_warns_that_the_amount_is_frozen(self):
+    def test_approve_on_locked_month_is_refused_not_silently_stored(self):
+        """鎖定月份的金額是凍結的，存下去只會讓人以為改好了。"""
         from attendance.models import PayrollRecord
         PayrollRecord.objects.create(employee=self.emp, year=2026, month=11,
                                      locked=True)
@@ -3018,6 +3020,8 @@ class OvertimeManagerViewTest(TestCase):
                                 follow=True)
         msgs = [str(m) for m in resp.context['messages']]
         self.assertTrue(any('解鎖' in m for m in msgs), msgs)
+        req.refresh_from_db()
+        self.assertEqual(req.status, self.OvertimeRequest.STATUS_PENDING)
 
     # --- 薪資明細逐筆決定 ---
 
@@ -3157,3 +3161,1380 @@ class LoginPageTest(TestCase):
                                 {'username': 'boss_login', 'password': 'nope'})
         self.assertEqual(resp.status_code, 200)
         self.assertContains(resp, '帳號或密碼錯誤')
+
+
+class LiffOvertimeTest(TestCase):
+    """LIFF 加班頁：整月一覽、勾選後一次送出"""
+
+    def setUp(self):
+        from datetime import time as _time
+        from attendance.models import OvertimeRequest
+        cache.clear()
+        self.OvertimeRequest = OvertimeRequest
+        self.emp = Employee.objects.create(
+            user=User.objects.create_user(username='lo1', password='x',
+                                          first_name='甲', last_name='李'),
+            employee_id='LO1', department='外送', line_user_id='Uliff001',
+            employment_type='hourly', hourly_rate=200,
+            work_start_time=_time(9, 0), work_end_time=_time(18, 0),
+            work_days='0,1,2,3,4,5')
+        self.today = timezone.localdate()
+
+    def _weekday_back(self, n):
+        """往回第 n 個平日（避開週六日，那兩天日別不同）"""
+        d, found = self.today, 0
+        while True:
+            d -= timedelta(days=1)
+            if d.weekday() < 5:
+                found += 1
+                if found == n:
+                    return d
+
+    def _punch(self, d, out_h):
+        """四張卡都打。只打上下班的話午休不會扣，工時就不是實際情境。"""
+        for kind, hm in (('clock_in', (9, 0)), ('break_start', (12, 0)),
+                         ('break_end', (13, 0)), ('clock_out', (out_h, 0))):
+            AttendanceRecord.objects.create(
+                employee=self.emp, record_type=kind,
+                timestamp=timezone.make_aware(datetime(d.year, d.month, d.day, *hm)),
+                latitude=0, longitude=0, is_valid=True, distance_meters=0)
+
+    def _list(self, **kw):
+        body = {'line_user_id': 'Uliff001', **kw}
+        return self.client.post('/liff/overtime/list/', json.dumps(body),
+                                content_type='application/json').json()
+
+    def _submit(self, dates, uid='Uliff001'):
+        return self.client.post(
+            '/liff/overtime/submit/',
+            json.dumps({'line_user_id': uid, 'dates': dates}),
+            content_type='application/json').json()
+
+    # --- 頁面 ---
+
+    def test_page_renders(self):
+        resp = self.client.get('/liff/overtime/')
+        self.assertEqual(resp.status_code, 200)
+        self.assertTemplateUsed(resp, 'liff/overtime.html')
+
+    # --- 一覽 ---
+
+    def test_unknown_line_user_is_rejected(self):
+        r = self._list()
+        self.assertTrue(r['ok'])
+        r2 = self.client.post('/liff/overtime/list/',
+                              json.dumps({'line_user_id': 'Unobody'}),
+                              content_type='application/json').json()
+        self.assertFalse(r2['ok'])
+        self.assertIn('查無此員工', r2['error'])
+
+    def test_list_only_returns_days_with_overtime(self):
+        d1 = self._weekday_back(1)
+        self._punch(d1, 20)            # 9-20 扣午休 = 10 小時 → 超時 2 小時
+        d2 = self._weekday_back(2)
+        self._punch(d2, 18)            # 9-18 扣午休 = 8 小時 → 沒有超時
+        r = self._list(year=d1.year, month=d1.month)
+        dates = [x['date'] for x in r['days']]
+        self.assertIn(d1.isoformat(), dates)
+        self.assertNotIn(d2.isoformat(), dates)
+
+    @override_settings(OVERTIME_SELF_FILING_DAYS=7)
+    def test_each_day_carries_status_and_whether_it_can_be_filed(self):
+        d = self._weekday_back(1)
+        self._punch(d, 20)
+        row = [x for x in self._list(year=d.year, month=d.month)['days']
+               if x['date'] == d.isoformat()][0]
+        self.assertEqual(row['status'], 'none')
+        self.assertTrue(row['can_file'])
+        self.assertEqual(row['hm'], '2小時')
+
+    def test_days_outside_the_window_are_listed_but_not_filable(self):
+        d = self.today - timedelta(days=20)
+        self._punch(d, 20)
+        rows = {x['date']: x for x in self._list(year=d.year, month=d.month)['days']}
+        row = rows.get(d.isoformat())
+        self.assertIsNotNone(row, rows)
+        self.assertFalse(row['can_file'])
+        self.assertIn('補申請', row['reason'])
+
+    def test_settled_month_is_flagged_as_locked(self):
+        from attendance.models import PayrollRecord
+        d = self._weekday_back(1)
+        self._punch(d, 20)
+        PayrollRecord.objects.create(employee=self.emp, year=d.year,
+                                     month=d.month, locked=True)
+        r = self._list(year=d.year, month=d.month)
+        self.assertTrue(r['locked'])
+        self.assertFalse(r['days'][0]['can_file'])
+
+    # --- 送出 ---
+
+    def test_submitting_several_days_creates_one_request_each(self):
+        d1, d2 = self._weekday_back(1), self._weekday_back(2)
+        for d in (d1, d2):
+            self._punch(d, 20)
+        with override_settings(OVERTIME_SELF_FILING_DAYS=7):
+            r = self._submit([d1.isoformat(), d2.isoformat()])
+        self.assertTrue(r['ok'])
+        self.assertEqual(len(r['created']), 2)
+        self.assertEqual(self.OvertimeRequest.objects.count(), 2)
+        self.assertEqual(
+            set(self.OvertimeRequest.objects.values_list('source', flat=True)),
+            {'line'})
+
+    @override_settings(OVERTIME_SELF_FILING_DAYS=7)
+    def test_minutes_come_from_the_punches_not_the_browser(self):
+        d = self._weekday_back(1)
+        self._punch(d, 20)                       # 打卡算出來是 2 小時
+        r = self._submit([d.isoformat()])
+        self.assertEqual(r['created'][0]['hm'], '2小時')
+        self.assertEqual(self.OvertimeRequest.objects.get().minutes, 120)
+
+    def test_out_of_range_days_are_rejected_with_a_reason(self):
+        d = self.today - timedelta(days=20)
+        self._punch(d, 20)
+        r = self._submit([d.isoformat()])
+        self.assertEqual(r['created'], [])
+        self.assertIn('補申請', r['rejected'][0]['reason'])
+        self.assertEqual(self.OvertimeRequest.objects.count(), 0)
+
+    @override_settings(OVERTIME_SELF_FILING_DAYS=7)
+    def test_days_without_overtime_are_rejected(self):
+        d = self._weekday_back(1)
+        self._punch(d, 18)                       # 扣午休剛好 8 小時
+        r = self._submit([d.isoformat()])
+        self.assertEqual(r['created'], [])
+        self.assertIn('沒有加班時數', r['rejected'][0]['reason'])
+
+    @override_settings(OVERTIME_SELF_FILING_DAYS=7)
+    def test_resubmitting_the_same_day_is_rejected(self):
+        d = self._weekday_back(1)
+        self._punch(d, 20)
+        self._submit([d.isoformat()])
+        r = self._submit([d.isoformat()])
+        self.assertEqual(r['created'], [])
+        self.assertIn('已經申請過', r['rejected'][0]['reason'])
+        self.assertEqual(self.OvertimeRequest.objects.count(), 1)
+
+    def test_empty_selection_is_rejected(self):
+        self.assertFalse(self._submit([])['ok'])
+
+    @override_settings(OVERTIME_SELF_FILING_DAYS=7)
+    def test_submit_from_unknown_line_user_creates_nothing(self):
+        d = self._weekday_back(1)
+        self._punch(d, 20)
+        r = self._submit([d.isoformat()], uid='Unobody')
+        self.assertFalse(r['ok'])
+        self.assertEqual(self.OvertimeRequest.objects.count(), 0)
+
+
+class OvertimeBatchNotifyTest(TestCase):
+    """一次送多天時，老闆只收到一張彙總卡，而且可以一鍵全部同意"""
+
+    def setUp(self):
+        from datetime import time as _time
+        from attendance.models import OvertimeRequest
+        cache.clear()
+        self.OvertimeRequest = OvertimeRequest
+        self.emp = Employee.objects.create(
+            user=User.objects.create_user(username='bn1', password='x',
+                                          first_name='乙', last_name='吳'),
+            employee_id='BN1', department='外送', line_user_id='Ubatch1',
+            employment_type='hourly', hourly_rate=200,
+            work_start_time=_time(9, 0), work_end_time=_time(18, 0),
+            work_days='0,1,2,3,4,5')
+
+    def _reqs(self, n):
+        from attendance.models import OvertimeRequest
+        base = date(2026, 11, 2)
+        return [OvertimeRequest.objects.create(
+            employee=self.emp, date=base + timedelta(days=i), day_class='平日',
+            detected_minutes=120, minutes=120, source='line') for i in range(n)]
+
+    @override_settings(MANAGER_LINE_USER_ID='Uboss')
+    @patch('attendance.utils.line_push.push')
+    def test_several_days_send_one_card_not_many(self, mock_push):
+        from attendance import line_overtime
+        line_overtime.notify_manager_batch(self._reqs(3))
+        self.assertEqual(mock_push.call_count, 1)
+
+    @override_settings(MANAGER_LINE_USER_ID='Uboss')
+    @patch('attendance.utils.line_push.push')
+    def test_single_day_still_uses_the_plain_card(self, mock_push):
+        from attendance import line_overtime
+        reqs = self._reqs(1)
+        line_overtime.notify_manager_batch(reqs)
+        self.assertEqual(mock_push.call_count, 1)
+        # 單筆走原本那張附同意／拒絕的卡，postback 會帶 pk
+        sent = str(mock_push.call_args)
+        self.assertIn(f'ot_approve&pk={reqs[0].pk}', sent)
+
+    @override_settings(MANAGER_LINE_USER_ID='Uboss')
+    @patch('attendance.utils.line_push.push')
+    def test_batch_key_resolves_back_to_every_request(self, mock_push):
+        from attendance import line_overtime
+        reqs = self._reqs(4)
+        key = line_overtime.stash_batch(reqs)
+        self.assertEqual(sorted(line_overtime.pop_batch(key)),
+                         sorted(r.pk for r in reqs))
+
+    @override_settings(MANAGER_LINE_USER_ID='Uboss')
+    @patch('attendance.line_overtime.notify_employee')
+    @patch('attendance.utils.line_push.push')
+    def test_approve_all_postback_approves_every_pending_one(self, mock_push, mock_notify):
+        from attendance import line_overtime
+        from attendance.models import OvertimeRequest
+        reqs = self._reqs(3)
+        # 其中一筆先被拒絕，全部同意不該把它翻回來
+        reqs[2].status = OvertimeRequest.STATUS_DENIED
+        reqs[2].save(update_fields=['status'])
+        key = line_overtime.stash_batch(reqs)
+
+        with patch('attendance.views.ApiClient'), patch('attendance.views.MessagingApi'):
+            from attendance.views import handle_postback
+            ev = type('E', (), {
+                'source': type('S', (), {'user_id': 'Uboss'})(),
+                'postback': type('P', (), {'data': f'action=ot_approve_all&b={key}',
+                                           'params': {}})(),
+                'reply_token': 'tok',
+            })()
+            handle_postback(ev)
+
+        reqs[0].refresh_from_db(); reqs[1].refresh_from_db(); reqs[2].refresh_from_db()
+        self.assertEqual(reqs[0].status, OvertimeRequest.STATUS_APPROVED)
+        self.assertEqual(reqs[1].status, OvertimeRequest.STATUS_APPROVED)
+        self.assertEqual(reqs[2].status, OvertimeRequest.STATUS_DENIED)
+        self.assertEqual(mock_notify.call_count, 2)
+
+
+class AttendanceDisputeTest(TestCase):
+    """工時異議：員工反映打卡不對，老闆去補正"""
+
+    def setUp(self):
+        from datetime import time as _time
+        from attendance.models import AttendanceDispute
+        cache.clear()
+        self.Dispute = AttendanceDispute
+        User.objects.create_user(username='boss_dp', password='pass12345',
+                                 is_staff=True, is_superuser=True)
+        self.emp = Employee.objects.create(
+            user=User.objects.create_user(username='dp1', password='x',
+                                          first_name='丙', last_name='張'),
+            employee_id='DP1', department='外送', line_user_id='Udisp1',
+            employment_type='hourly', hourly_rate=200,
+            work_start_time=_time(9, 0), work_end_time=_time(18, 0),
+            work_days='0,1,2,3,4,5')
+        self.today = timezone.localdate()
+        self.d = self.today - timedelta(days=2)
+
+    def _send(self, **kw):
+        body = {'line_user_id': 'Udisp1', 'date': self.d.isoformat(),
+                'message': '那天做到 21:00 才走，但忘記打下班卡', **kw}
+        return self.client.post('/liff/overtime/dispute/', json.dumps(body),
+                                content_type='application/json').json()
+
+    # --- 員工端 ---
+
+    def test_dispute_is_recorded(self):
+        r = self._send()
+        self.assertTrue(r['ok'])
+        dp = self.Dispute.objects.get()
+        self.assertEqual(dp.employee, self.emp)
+        self.assertEqual(dp.date, self.d)
+        self.assertEqual(dp.status, self.Dispute.STATUS_PENDING)
+
+    def test_a_day_with_no_punches_can_still_be_disputed(self):
+        """忘記打下班卡那天工時算 0、不會出現在加班清單上，正是最需要反映的"""
+        self.assertFalse(AttendanceRecord.objects.filter(employee=self.emp).exists())
+        self.assertTrue(self._send()['ok'])
+
+    def test_too_short_a_message_is_rejected(self):
+        r = self._send(message='錯了')
+        self.assertFalse(r['ok'])
+        self.assertEqual(self.Dispute.objects.count(), 0)
+
+    def test_future_date_is_rejected(self):
+        r = self._send(date=(self.today + timedelta(days=1)).isoformat())
+        self.assertFalse(r['ok'])
+        self.assertIn('還沒到', r['error'])
+
+    def test_very_old_date_is_rejected(self):
+        r = self._send(date=(self.today - timedelta(days=200)).isoformat())
+        self.assertFalse(r['ok'])
+        self.assertIn('三個月', r['error'])
+
+    def test_second_pending_dispute_on_the_same_day_is_rejected(self):
+        self._send()
+        r = self._send()
+        self.assertFalse(r['ok'])
+        self.assertIn('已經提過', r['error'])
+        self.assertEqual(self.Dispute.objects.count(), 1)
+
+    def test_resolved_day_can_be_disputed_again(self):
+        self._send()
+        dp = self.Dispute.objects.get()
+        dp.status = self.Dispute.STATUS_RESOLVED
+        dp.save(update_fields=['status'])
+        self.assertTrue(self._send()['ok'])
+        self.assertEqual(self.Dispute.objects.count(), 2)
+
+    def test_unknown_line_user_cannot_file(self):
+        r = self._send(line_user_id='Unobody')
+        self.assertFalse(r['ok'])
+        self.assertEqual(self.Dispute.objects.count(), 0)
+
+    def test_month_view_carries_the_employees_disputes(self):
+        from attendance.utils import overtime
+        self._send()
+        v = overtime.month_view(self.emp, self.d.year, self.d.month)
+        self.assertEqual(len(v['disputes']), 1)
+        self.assertEqual(v['disputes'][0]['status'], 'pending')
+
+    # --- 老闆端 ---
+
+    def test_pending_items_lists_it_with_that_days_punches(self):
+        self._send()
+        AttendanceRecord.objects.create(
+            employee=self.emp, record_type='clock_in',
+            timestamp=timezone.make_aware(datetime(self.d.year, self.d.month, self.d.day, 9, 0)),
+            latitude=0, longitude=0, is_valid=True, distance_meters=0)
+        self.client.login(username='boss_dp', password='pass12345')
+        resp = self.client.get('/dashboard/pending/')
+        self.assertEqual(resp.status_code, 200)
+        dp = resp.context['pending_disputes'][0]
+        slots = {p['key']: p['time'] for p in dp.punches}
+        self.assertEqual(slots['clock_in'], '09:00')
+        self.assertIsNone(slots['clock_out'])        # 缺的那張要看得出來
+        self.assertContains(resp, '工時異議')
+
+    @patch('attendance.utils.line_push.push')
+    def test_resolving_notifies_the_employee_with_the_reply(self, mock_push):
+        self._send()
+        dp = self.Dispute.objects.get()
+        self.client.login(username='boss_dp', password='pass12345')
+        resp = self.client.post(f'/dashboard/dispute/{dp.pk}/handle/',
+                                {'action': 'resolve', 'reply': '已補上下班卡'})
+        self.assertEqual(resp.status_code, 302)
+        dp.refresh_from_db()
+        self.assertEqual(dp.status, self.Dispute.STATUS_RESOLVED)
+        self.assertEqual(dp.reply, '已補上下班卡')
+        self.assertIsNotNone(dp.handled_at)
+        self.assertIn('已補上下班卡', str(mock_push.call_args))
+
+    @patch('attendance.utils.line_push.push')
+    def test_dismissing_works_and_cannot_be_redone(self, mock_push):
+        self._send()
+        dp = self.Dispute.objects.get()
+        self.client.login(username='boss_dp', password='pass12345')
+        self.client.post(f'/dashboard/dispute/{dp.pk}/handle/', {'action': 'dismiss'})
+        dp.refresh_from_db()
+        self.assertEqual(dp.status, self.Dispute.STATUS_DISMISSED)
+
+        resp = self.client.post(f'/dashboard/dispute/{dp.pk}/handle/',
+                                {'action': 'resolve'}, follow=True)
+        dp.refresh_from_db()
+        self.assertEqual(dp.status, self.Dispute.STATUS_DISMISSED)
+        self.assertTrue(any('處理過' in str(m) for m in resp.context['messages']))
+
+    def test_handling_needs_admin_or_finance(self):
+        self._send()
+        dp = self.Dispute.objects.get()
+        User.objects.create_user(username='plain_dp', password='pass12345')
+        self.client.login(username='plain_dp', password='pass12345')
+        resp = self.client.post(f'/dashboard/dispute/{dp.pk}/handle/',
+                                {'action': 'resolve'})
+        self.assertNotEqual(resp.status_code, 302)
+        dp.refresh_from_db()
+        self.assertEqual(dp.status, self.Dispute.STATUS_PENDING)
+
+
+class OvertimeFilingThresholdTest(TestCase):
+    """申請門檻：超過 30 分鐘才值得走申請流程。
+
+    門檻以下不是不給錢 —— 時數照樣 ×1 計入底薪，只是不能申請加成、
+    薪資明細也不標紅。這組測試最重要的是守住「錢不能少給」。
+    """
+
+    def setUp(self):
+        from datetime import time as _time
+        from attendance.models import OvertimeRequest
+        cache.clear()
+        self.OvertimeRequest = OvertimeRequest
+        self.emp = Employee.objects.create(
+            user=User.objects.create_user(username='th1', password='x',
+                                          first_name='丁', last_name='黃'),
+            employee_id='TH1', department='外送', line_user_id='Uthr1',
+            employment_type='hourly', hourly_rate=200,
+            work_start_time=_time(9, 0), work_end_time=_time(18, 0),
+            work_days='0,1,2,3,4,5')
+        self.today = timezone.localdate()
+
+    def _weekday_back(self, n):
+        d, found = self.today, 0
+        while True:
+            d -= timedelta(days=1)
+            if d.weekday() < 5:
+                found += 1
+                if found == n:
+                    return d
+
+    def _work(self, d, out_h, out_m=0):
+        """打滿四張卡。9:00 上班、午休一小時，所以超時 = 下班 − 18:00。"""
+        for kind, hm in (('clock_in', (9, 0)), ('break_start', (12, 0)),
+                         ('break_end', (13, 0)), ('clock_out', (out_h, out_m))):
+            AttendanceRecord.objects.create(
+                employee=self.emp, record_type=kind,
+                timestamp=timezone.make_aware(datetime(d.year, d.month, d.day, *hm)),
+                latitude=0, longitude=0, is_valid=True, distance_meters=0)
+
+    # --- 邊界 ---
+
+    def test_boundary_is_strictly_more_than_thirty(self):
+        from attendance.utils import payroll as pr
+        self.assertFalse(pr.worth_filing(29))
+        self.assertFalse(pr.worth_filing(30))      # 「超過」半小時，30 分整不算
+        self.assertTrue(pr.worth_filing(31))
+
+    def test_thirty_one_minutes_is_offered_but_thirty_is_not(self):
+        from attendance.utils import overtime
+        d31 = self._weekday_back(1)
+        self._work(d31, 18, 31)
+        d30 = self._weekday_back(2)
+        self._work(d30, 18, 30)
+        with override_settings(OVERTIME_SELF_FILING_DAYS=7):
+            offered = {x['date'] for x in overtime.filable_days(self.emp)}
+        self.assertIn(d31, offered)
+        self.assertNotIn(d30, offered)
+
+    @override_settings(OVERTIME_MIN_MINUTES=0)
+    def test_threshold_can_be_turned_off(self):
+        from attendance.utils import overtime
+        d = self._weekday_back(1)
+        self._work(d, 18, 20)
+        with override_settings(OVERTIME_SELF_FILING_DAYS=7):
+            self.assertIn(d, {x['date'] for x in overtime.filable_days(self.emp)})
+
+    # --- 錢不能少給（最關鍵）---
+
+    def test_below_threshold_minutes_are_still_paid_at_single_rate(self):
+        from attendance.dashboard_views.base import calculate_salary
+        d = date(2026, 11, 3)                      # 週二，平日
+        self._work(d, 18, 20)                      # 超時 20 分，未達門檻
+        r = calculate_salary(self.emp, 2026, 11, live=True)
+
+        self.assertEqual(r['overtime'], 0)                     # 沒有加成
+        # 但 8 小時 20 分一分鐘都沒少：500 分 × (200/60)
+        self.assertEqual(r['base'], round(500 / 60 * 200))
+        self.assertEqual(r['work_minutes'], 500)
+
+    def test_amount_invariant_still_holds_below_threshold(self):
+        from attendance.dashboard_views.base import calculate_salary
+        self._work(date(2026, 11, 3), 18, 20)      # 未達門檻
+        self._work(date(2026, 11, 4), 20, 0)       # 超時 2 小時，達門檻
+        r = calculate_salary(self.emp, 2026, 11, live=True)
+        self.assertEqual(sum(x['amount'] for x in r['day_detail']),
+                         r['base'] + r['overtime'])
+
+    def test_below_threshold_days_are_not_flagged_for_the_boss(self):
+        from attendance.dashboard_views.base import calculate_salary
+        small, big = date(2026, 11, 3), date(2026, 11, 4)
+        self._work(small, 18, 20)
+        self._work(big, 20, 0)
+        r = calculate_salary(self.emp, 2026, 11, live=True)
+        self.assertEqual(r['unapplied_overtime_days'], [big])
+
+        rows = {x['date']: x for x in r['day_detail']}
+        self.assertFalse(rows[small]['ot_flagged'])
+        self.assertEqual(rows[small]['ot_unapplied_minutes'], 20)  # 數字仍在
+        self.assertTrue(rows[big]['ot_flagged'])
+
+    def test_leftover_after_partial_approval_stops_being_flagged(self):
+        from attendance.dashboard_views.base import calculate_salary
+        d = date(2026, 11, 3)
+        self._work(d, 20, 0)                       # 超時 120 分
+        self.OvertimeRequest.objects.create(
+            employee=self.emp, date=d, day_class='平日',
+            detected_minutes=120, minutes=95, source='admin',
+            status=self.OvertimeRequest.STATUS_APPROVED,
+            processed_at=timezone.now())           # 只核准 95 分，剩 25 分
+        r = calculate_salary(self.emp, 2026, 11, live=True)
+        row = r['day_detail'][0]
+        self.assertEqual(row['ot_unapplied_minutes'], 25)
+        self.assertFalse(row['ot_flagged'])
+        self.assertEqual(r['unapplied_overtime_days'], [])
+
+    # --- 送出端 ---
+
+    @override_settings(OVERTIME_SELF_FILING_DAYS=7)
+    def test_liff_submit_is_blocked_with_a_reason(self):
+        d = self._weekday_back(1)
+        self._work(d, 18, 20)
+        r = self.client.post(
+            '/liff/overtime/submit/',
+            json.dumps({'line_user_id': 'Uthr1', 'dates': [d.isoformat()]}),
+            content_type='application/json').json()
+        self.assertEqual(r['created'], [])
+        self.assertIn('未滿 30 分鐘', r['rejected'][0]['reason'])
+        self.assertEqual(self.OvertimeRequest.objects.count(), 0)
+
+    @override_settings(OVERTIME_SELF_FILING_DAYS=7)
+    def test_line_submit_is_blocked_and_says_it_is_still_paid(self):
+        from attendance import line_overtime, line_ui
+        d = self._weekday_back(1)
+        self._work(d, 18, 20)
+        line_ui.set_draft('ot', 'Uthr1', {'date': d.isoformat()})
+        msgs = line_overtime.handle_postback(
+            self.emp, 'Uthr1', 'ot_submit', {}, {})
+        text = msgs[0].text
+        self.assertIn('未滿 30 分鐘', text)
+        self.assertIn('仍會照常計薪', text)
+        self.assertEqual(self.OvertimeRequest.objects.count(), 0)
+
+    # --- 員工看得到原因 ---
+
+    @override_settings(OVERTIME_SELF_FILING_DAYS=7)
+    def test_month_view_still_lists_it_with_the_reason(self):
+        from attendance.utils import overtime
+        d = self._weekday_back(1)                  # 要在期限內，否則先擋在期限那關
+        self._work(d, 18, 20)
+        row = [x for x in overtime.month_view(self.emp, d.year, d.month)['days']
+               if x['date'] == d.isoformat()][0]
+        self.assertFalse(row['can_file'])
+        self.assertIn('未滿 30 分鐘', row['reason'])
+        self.assertIn('照常計薪', row['reason'])       # 別讓員工以為被吃掉
+
+    @override_settings(OVERTIME_SELF_FILING_DAYS=0)
+    def test_expiry_reason_wins_over_the_threshold_one(self):
+        """過期又未達門檻時，先講過期 —— 那是員工比較需要知道的。"""
+        from attendance.utils import overtime
+        d = self._weekday_back(2)
+        self._work(d, 18, 20)
+        row = [x for x in overtime.month_view(self.emp, d.year, d.month)['days']
+               if x['date'] == d.isoformat()][0]
+        self.assertIn('申請期限', row['reason'])
+
+    def test_no_days_reason_explains_the_threshold(self):
+        from attendance.utils import overtime
+        self._work(self.today - timedelta(days=1), 18, 20)
+        self.assertIn('未滿 30 分鐘', overtime.no_days_reason(self.emp))
+
+
+class WeeklyAttendanceReportTest(TestCase):
+    """出勤週表：一週一頁，橫向看完所有人"""
+
+    def setUp(self):
+        from datetime import time as _time
+        cache.clear()
+        User.objects.create_user(username='boss_wk', password='pass12345',
+                                 is_staff=True, is_superuser=True)
+        self.client.login(username='boss_wk', password='pass12345')
+        self.today = timezone.localdate()
+        self.monday = self.today - timedelta(days=self.today.weekday())
+        self.emps = [self._emp(f'WK{i}', '外送' if i % 2 else '內勤')
+                     for i in range(1, 4)]
+
+    def _emp(self, code, dept):
+        from datetime import time as _time
+        return Employee.objects.create(
+            user=User.objects.create_user(username=code.lower(),
+                                          first_name=code, last_name='王'),
+            employee_id=code, department=dept,
+            employment_type='hourly', hourly_rate=200,
+            work_start_time=_time(9, 0), work_end_time=_time(18, 0),
+            work_days='0,1,2,3,4')
+
+    def _punch(self, emp, d, kind, h, m=0):
+        AttendanceRecord.objects.create(
+            employee=emp, record_type=kind,
+            timestamp=timezone.make_aware(datetime(d.year, d.month, d.day, h, m)),
+            latitude=0, longitude=0, is_valid=True, distance_meters=0)
+
+    def _full_day(self, emp, d, out_h=18, out_m=0, in_m=0):
+        self._punch(emp, d, 'clock_in', 9, in_m)
+        self._punch(emp, d, 'break_start', 12)
+        self._punch(emp, d, 'break_end', 13)
+        self._punch(emp, d, 'clock_out', out_h, out_m)
+
+    def _get(self, **kw):
+        kw.setdefault('week', self.monday.isoformat())
+        return self.client.get('/reports/weekly/', kw)
+
+    def _cells(self, resp, emp):
+        row = [r for r in resp.context['rows'] if r['emp'] == emp][0]
+        return {c['date']: c for c in row['cells']}
+
+    def _workday(self, n=0):
+        """本週第 n 個已經過去（或今天）的平日。"""
+        for i in range(7):
+            d = self.monday + timedelta(days=i)
+            if d.weekday() < 5 and d <= self.today:
+                if n == 0:
+                    return d
+                n -= 1
+        return None
+
+    # --- 基本 ---
+
+    def test_page_renders_a_row_per_employee_and_seven_columns(self):
+        resp = self._get()
+        self.assertEqual(resp.status_code, 200)
+        self.assertEqual(len(resp.context['rows']), 3)
+        self.assertEqual(len(resp.context['days']), 7)
+        self.assertEqual(resp.context['days'][0], self.monday)
+        self.assertEqual(resp.context['days'][0].weekday(), 0)   # 週一起算
+
+    def test_week_parameter_snaps_to_that_weeks_monday(self):
+        wed = self.monday - timedelta(days=5)                    # 上週某天
+        resp = self.client.get('/reports/weekly/', {'week': wed.isoformat()})
+        self.assertEqual(resp.context['monday'], wed - timedelta(days=wed.weekday()))
+
+    def test_bad_week_parameter_falls_back_to_this_week(self):
+        resp = self.client.get('/reports/weekly/', {'week': '亂寫'})
+        self.assertEqual(resp.context['monday'], self.monday)
+
+    # --- 格子狀態 ---
+
+    def test_statuses(self):
+        d = self._workday(0)
+        if d is None:
+            self.skipTest('本週還沒有過去的平日')
+        self._full_day(self.emps[0], d)                           # 正常
+        self._full_day(self.emps[1], d, in_m=40)                  # 遲到 40 分
+        self._punch(self.emps[2], d, 'clock_in', 9)               # 缺下班卡
+
+        cells = [self._cells(self._get(), e)[d] for e in self.emps]
+        self.assertEqual(cells[0]['status'], 'normal')
+        self.assertEqual(cells[1]['status'], 'late')
+        self.assertEqual(cells[1]['late_minutes'], 40)
+        self.assertEqual(cells[2]['status'], 'missing')
+
+    def test_full_day_leave_is_not_absence(self):
+        d = self._workday(0)
+        if d is None:
+            self.skipTest('本週還沒有過去的平日')
+        LeaveRecord.objects.create(employee=self.emps[0], date=d,
+                                   kind='leave', hours=8)
+        self.assertEqual(self._cells(self._get(), self.emps[0])[d]['status'], 'leave')
+
+    def test_future_days_are_blank_not_absent(self):
+        future = self.monday + timedelta(days=6)
+        if future <= self.today:
+            self.skipTest('本週已經過完')
+        self.assertEqual(
+            self._cells(self._get(), self.emps[0])[future]['status'], 'future')
+
+    # --- 加班狀態 ---
+
+    def test_overtime_shows_whether_it_was_filed(self):
+        from attendance.models import OvertimeRequest
+        from attendance.utils import payroll
+        d = self._workday(0)
+        if d is None:
+            self.skipTest('本週還沒有過去的平日')
+        for e in self.emps[:2]:
+            self._full_day(e, d, out_h=20)                        # 超時 2 小時
+        cls, m = payroll.overtime_minutes(self.emps[0], d)
+        OvertimeRequest.objects.create(
+            employee=self.emps[0], date=d, day_class=cls,
+            detected_minutes=m, minutes=m, source='line',
+            status=OvertimeRequest.STATUS_APPROVED, processed_at=timezone.now())
+
+        resp = self._get()
+        self.assertEqual(self._cells(resp, self.emps[0])[d]['ot_state'], 'approved')
+        self.assertEqual(self._cells(resp, self.emps[1])[d]['ot_state'], 'none')
+
+    def test_overtime_below_the_filing_threshold_is_not_tagged(self):
+        d = self._workday(0)
+        if d is None:
+            self.skipTest('本週還沒有過去的平日')
+        self._full_day(self.emps[0], d, out_h=18, out_m=20)       # 只超時 20 分
+        cell = self._cells(self._get(), self.emps[0])[d]
+        self.assertEqual(cell['ot_state'], '')                    # 不標，免得變噪音
+        self.assertEqual(cell['minutes'], 500)                    # 但時數照算
+
+    # --- 合計 ---
+
+    def test_row_and_column_totals(self):
+        d = self._workday(0)
+        if d is None:
+            self.skipTest('本週還沒有過去的平日')
+        self._full_day(self.emps[0], d)                           # 8 小時
+        self._full_day(self.emps[1], d)                           # 8 小時
+        resp = self._get()
+        row = [r for r in resp.context['rows'] if r['emp'] == self.emps[0]][0]
+        self.assertEqual(row['total_minutes'], 480)
+        idx = (d - self.monday).days
+        self.assertEqual(resp.context['day_hours'][idx], 16.0)
+        self.assertEqual(resp.context['grand_hours'], 16.0)
+
+    def test_future_columns_have_no_total(self):
+        future = self.monday + timedelta(days=6)
+        if future <= self.today:
+            self.skipTest('本週已經過完')
+        self.assertIsNone(self._get().context['day_hours'][6])
+
+    # --- 篩選 ---
+
+    def test_department_filter(self):
+        resp = self._get(dept='內勤')
+        self.assertTrue(all(r['emp'].department == '內勤' for r in resp.context['rows']))
+        self.assertTrue(resp.context['rows'])
+
+    def _clean_week(self, emp, **kw):
+        """把本週已過去的平日全部打滿，這個人才算「沒狀況」。
+
+        只打一天的話，其他平日會被判成缺勤 —— 那本來就是該被看見的狀況。
+        """
+        for i in range(7):
+            d = self.monday + timedelta(days=i)
+            if d.weekday() < 5 and d <= self.today:
+                self._full_day(emp, d, **kw)
+
+    def test_only_issues_hides_the_people_with_nothing_wrong(self):
+        if self._workday(0) is None:
+            self.skipTest('本週還沒有過去的平日')
+        self._clean_week(self.emps[0])                            # 整週正常
+        self._clean_week(self.emps[1], in_m=40)                   # 整週遲到
+        self._clean_week(self.emps[2])                            # 整週正常
+        rows = self._get(issues='1').context['rows']
+        self.assertEqual([r['emp'] for r in rows], [self.emps[1]])
+
+    def test_a_weekday_with_no_punches_at_all_counts_as_absent(self):
+        d = self._workday(0)
+        if d is None:
+            self.skipTest('本週還沒有過去的平日')
+        self.assertEqual(self._cells(self._get(), self.emps[0])[d]['status'],
+                         'absent')
+
+    # --- 匯出 ---
+
+    def test_csv_export(self):
+        d = self._workday(0)
+        if d is None:
+            self.skipTest('本週還沒有過去的平日')
+        self._full_day(self.emps[0], d)
+        resp = self._get(export='csv')
+        self.assertEqual(resp['Content-Type'], 'text/csv; charset=utf-8-sig')
+        body = resp.content.decode('utf-8-sig')
+        self.assertIn('WK1', body)
+        self.assertIn('09:00–18:00', body)
+
+    # --- 效能：查詢次數不能隨人數成長 ---
+
+    def test_query_count_does_not_grow_with_headcount(self):
+        d = self._workday(0)
+        if d is None:
+            self.skipTest('本週還沒有過去的平日')
+        for e in self.emps:
+            self._full_day(e, d)
+
+        from django.db import connection
+        from django.test.utils import CaptureQueriesContext
+        with CaptureQueriesContext(connection) as small:
+            self._get()
+        base = len(small)
+
+        for i in range(4, 12):                                    # 再加八個人
+            e = self._emp(f'WK{i}', '外送')
+            self._full_day(e, d)
+        with CaptureQueriesContext(connection) as big:
+            resp = self._get()
+        self.assertEqual(len(resp.context['rows']), 11)
+        # 容許少數幾次差異（部門清單之類），但不能是 N+1
+        self.assertLessEqual(len(big), base + 3,
+                             f'查詢次數從 {base} 變成 {len(big)}，像是 N+1')
+
+
+class WorkMinutesBatchingTest(TestCase):
+    """get_work_minutes 餵進預撈資料時，結果必須跟自己查完全一樣"""
+
+    def setUp(self):
+        from datetime import time as _time
+        cache.clear()
+        self.emp = Employee.objects.create(
+            user=User.objects.create_user(username='bt1', first_name='批', last_name='次'),
+            employee_id='BT1', department='外送',
+            employment_type='hourly', hourly_rate=200,
+            work_start_time=_time(9, 0), work_end_time=_time(18, 0),
+            work_days='0,1,2,3,4')
+        self.d = date(2026, 11, 3)
+
+    def _punch(self, kind, h, m=0):
+        AttendanceRecord.objects.create(
+            employee=self.emp, record_type=kind,
+            timestamp=timezone.make_aware(datetime(2026, 11, 3, h, m)),
+            latitude=0, longitude=0, is_valid=True, distance_meters=0)
+
+    def _both_ways(self):
+        from attendance.dashboard_views.base import get_work_minutes, scheduled_times
+        punches = {}
+        for r in AttendanceRecord.objects.filter(
+                employee=self.emp, timestamp__date=self.d).order_by('timestamp'):
+            punches.setdefault(r.record_type, r)
+        plain = get_work_minutes(self.emp, self.d)
+        fed = get_work_minutes(self.emp, self.d, punches=punches,
+                               sched=scheduled_times(self.emp, self.d))
+        return plain, fed
+
+    def test_same_for_a_normal_day(self):
+        for k, h in (('clock_in', 9), ('break_start', 12),
+                     ('break_end', 13), ('clock_out', 18)):
+            self._punch(k, h)
+        plain, fed = self._both_ways()
+        self.assertEqual(plain, 480)
+        self.assertEqual(fed, plain)
+
+    def test_same_when_the_clock_out_is_missing(self):
+        self._punch('clock_in', 9)
+        plain, fed = self._both_ways()
+        self.assertEqual(plain, 0)
+        self.assertEqual(fed, plain)
+
+    def test_same_with_overtime_and_only_one_break_card(self):
+        self._punch('clock_in', 9)
+        self._punch('break_start', 12)          # 午休只打一張 → 不扣
+        self._punch('clock_out', 20)
+        plain, fed = self._both_ways()
+        self.assertEqual(plain, 660)
+        self.assertEqual(fed, plain)
+
+    def test_same_when_a_shift_override_applies(self):
+        from attendance.models import ShiftOverride
+        from datetime import time as _time
+        ShiftOverride.objects.create(employee=self.emp, date=self.d,
+                                     start_time=_time(13, 0), end_time=_time(18, 0))
+        self._punch('clock_in', 13)
+        self._punch('clock_out', 18)
+        plain, fed = self._both_ways()
+        self.assertEqual(plain, 300)
+        self.assertEqual(fed, plain)
+
+    def test_feeding_no_punches_means_no_punches(self):
+        from attendance.dashboard_views.base import get_work_minutes
+        self._punch('clock_in', 9)
+        self._punch('clock_out', 18)
+        self.assertEqual(get_work_minutes(self.emp, self.d, punches={},
+                                          sched=(None, None)), 0)
+
+
+class MaintenanceWindowTest(TestCase):
+    """維護時段：預告橫幅、維護畫面、誰進得來"""
+
+    def setUp(self):
+        from attendance.models import MaintenanceWindow
+        from django.contrib.auth.models import Group
+        cache.clear()
+        self.W = MaintenanceWindow
+        self.admin_group = Group.objects.create(name='admin')
+        self.boss = User.objects.create_user(username='boss_mt', password='pass12345',
+                                             is_staff=True, is_superuser=True)
+        self.clerk = User.objects.create_user(username='clerk_mt', password='pass12345')
+        self.now = timezone.now()
+
+    def _window(self, start_h, end_h, **kw):
+        return self.W.objects.create(
+            starts_at=self.now + timedelta(hours=start_h),
+            ends_at=self.now + timedelta(hours=end_h),
+            reason=kw.pop('reason', '系統更新'), **kw)
+
+    # --- 狀態是算出來的，不是開關 ---
+
+    def test_states(self):
+        active = self._window(-1, 1)
+        soon = self._window(2, 3, notice_hours=24)
+        far = self._window(100, 101, notice_hours=24)
+
+        self.assertTrue(active.is_active())
+        self.assertFalse(active.is_upcoming())
+        self.assertFalse(soon.is_active())
+        self.assertTrue(soon.is_upcoming())
+        self.assertFalse(far.is_upcoming())          # 還沒進預告期間
+
+        self.assertEqual(self.W.current(), active)
+        self.assertEqual(self.W.upcoming(), soon)
+
+    def test_a_window_that_already_ended_is_not_active(self):
+        self._window(-5, -4)
+        self.assertIsNone(self.W.current())
+
+    def test_cancelled_window_is_ignored(self):
+        w = self._window(-1, 1, cancelled=True)
+        self.assertFalse(w.is_active())
+        self.assertIsNone(self.W.current())
+
+    def test_forgetting_to_end_it_still_recovers_by_itself(self):
+        """狀態從時間推算，所以不會因為沒人按下結束就一直卡住。"""
+        w = self._window(-2, -1)
+        self.assertFalse(w.is_active())
+        self.assertIsNone(self.W.current())
+
+    # --- 擋人 ---
+
+    def test_without_a_window_everything_is_normal(self):
+        self.client.login(username='clerk_mt', password='pass12345')
+        self.assertNotEqual(self.client.get('/dashboard/').status_code, 503)
+
+    def test_during_maintenance_ordinary_users_get_the_page(self):
+        self._window(-1, 1)
+        self.client.login(username='clerk_mt', password='pass12345')
+        resp = self.client.get('/dashboard/')
+        self.assertEqual(resp.status_code, 503)
+        self.assertTemplateUsed(resp, 'maintenance.html')
+        self.assertContains(resp, '系統維護中', status_code=503)
+        self.assertIn('Retry-After', resp)
+
+    def test_superuser_passes_through(self):
+        self._window(-1, 1)
+        self.client.login(username='boss_mt', password='pass12345')
+        self.assertNotEqual(self.client.get('/dashboard/').status_code, 503)
+
+    def test_admin_group_passes_through(self):
+        self._window(-1, 1)
+        self.clerk.groups.add(self.admin_group)
+        self.client.login(username='clerk_mt', password='pass12345')
+        self.assertNotEqual(self.client.get('/dashboard/').status_code, 503)
+
+    def test_login_page_stays_open(self):
+        """擋掉登入頁的話，維護完就沒人進得來了。"""
+        self._window(-1, 1)
+        self.assertEqual(self.client.get('/accounts/login/').status_code, 200)
+
+    def test_the_maintenance_admin_page_stays_open(self):
+        self._window(-1, 1)
+        self.client.login(username='boss_mt', password='pass12345')
+        self.assertEqual(self.client.get('/dashboard/maintenance/').status_code, 200)
+
+    def test_punching_is_stopped_too(self):
+        """這次選的是全部停掉，RFID 打卡也要擋。"""
+        self._window(-1, 1)
+        resp = self.client.post('/dashboard/rfid/checkin/', {'rfid_uid': 'X'})
+        self.assertEqual(resp.status_code, 503)
+        self.assertFalse(resp.json()['ok'])
+        self.assertTrue(resp.json()['maintenance'])
+        # 讀卡機彈窗讀的是 message，沒帶的話刷卡的人會看到「打卡完成」
+        self.assertIn('維護', resp.json()['message'])
+
+    def test_liff_endpoints_answer_json_not_html(self):
+        """回 HTML 的話前端會噴解析錯誤，使用者只看到一片空白。"""
+        self._window(-1, 1)
+        resp = self.client.post('/liff/overtime/list/', '{}',
+                                content_type='application/json')
+        self.assertEqual(resp.status_code, 503)
+        self.assertIn('維護', resp.json()['error'])
+
+    @patch('linebot.v3.messaging.MessagingApi.reply_message')
+    def test_line_webhook_answers_200_so_line_does_not_retry(self, mock_reply):
+        """回 503 的話 LINE 會一直重試，維護結束再一次全部灌進來。"""
+        self._window(-1, 1)
+        resp = self.client.post(
+            '/attendance/webhook/',
+            json.dumps({'events': [{'replyToken': 'tok', 'type': 'message'}]}),
+            content_type='application/json', HTTP_X_LINE_SIGNATURE='x')
+        self.assertEqual(resp.status_code, 200)
+
+    # --- 後台橫幅 ---
+
+    def test_upcoming_window_shows_the_banner(self):
+        self._window(2, 3, notice_hours=24)
+        self.client.login(username='boss_mt', password='pass12345')
+        resp = self.client.get('/dashboard/')
+        self.assertContains(resp, '系統將於')
+        self.assertIsNotNone(resp.context['maintenance_upcoming'])
+
+    def test_no_banner_outside_the_notice_window(self):
+        self._window(100, 101, notice_hours=24)
+        self.client.login(username='boss_mt', password='pass12345')
+        resp = self.client.get('/dashboard/')
+        self.assertIsNone(resp.context.get('maintenance_upcoming'))
+
+    def test_active_window_shows_the_in_progress_banner_to_admins(self):
+        self._window(-1, 1)
+        self.client.login(username='boss_mt', password='pass12345')
+        resp = self.client.get('/dashboard/')
+        self.assertContains(resp, '維護進行中')
+
+    # --- 排定與結束 ---
+
+    def test_scheduling_from_the_dashboard(self):
+        self.client.login(username='boss_mt', password='pass12345')
+        start = (self.now + timedelta(days=1)).astimezone(
+            timezone.get_current_timezone())
+        resp = self.client.post('/dashboard/maintenance/', {
+            'starts_at': start.strftime('%Y-%m-%dT%H:%M'),
+            'ends_at': (start + timedelta(hours=2)).strftime('%Y-%m-%dT%H:%M'),
+            'reason': '資料庫維護', 'notice_hours': '6',
+        })
+        self.assertEqual(resp.status_code, 302)
+        w = self.W.objects.get()
+        self.assertEqual(w.reason, '資料庫維護')
+        self.assertEqual(w.notice_hours, 6)
+        self.assertEqual(w.created_by, self.boss)
+
+    def test_end_time_must_be_after_start(self):
+        self.client.login(username='boss_mt', password='pass12345')
+        start = (self.now + timedelta(days=1)).astimezone(
+            timezone.get_current_timezone())
+        resp = self.client.post('/dashboard/maintenance/', {
+            'starts_at': start.strftime('%Y-%m-%dT%H:%M'),
+            'ends_at': (start - timedelta(hours=1)).strftime('%Y-%m-%dT%H:%M'),
+        }, follow=True)
+        self.assertEqual(self.W.objects.count(), 0)
+        self.assertTrue(any('晚於' in str(m) for m in resp.context['messages']))
+
+    def test_ending_early_keeps_the_record(self):
+        w = self._window(-1, 1)
+        self.client.login(username='boss_mt', password='pass12345')
+        self.client.post('/dashboard/maintenance/',
+                         {'action': 'end_now', 'pk': w.pk})
+        w.refresh_from_db()
+        self.assertFalse(w.is_active())
+        self.assertFalse(w.cancelled)        # 做過的維護要留著，不是取消
+        self.assertIsNone(self.W.current())
+
+    def test_cancelling_a_scheduled_one(self):
+        w = self._window(5, 6)
+        self.client.login(username='boss_mt', password='pass12345')
+        self.client.post('/dashboard/maintenance/', {'action': 'cancel', 'pk': w.pk})
+        w.refresh_from_db()
+        self.assertTrue(w.cancelled)
+
+    def test_only_admins_can_schedule(self):
+        self.client.login(username='clerk_mt', password='pass12345')
+        resp = self.client.get('/dashboard/maintenance/')
+        self.assertNotEqual(resp.status_code, 200)
+
+    def test_only_one_query_per_request_when_nothing_is_scheduled(self):
+        """沒排維護也會每個請求查一次，所以不能讓它變成三次。"""
+        from django.db import connection
+        from django.test.utils import CaptureQueriesContext
+        self.client.login(username='boss_mt', password='pass12345')
+        self.client.get('/dashboard/')          # 暖機
+        with CaptureQueriesContext(connection) as ctx:
+            self.client.get('/dashboard/')
+        hits = [q for q in ctx if 'maintenancewindow' in q['sql'].lower()]
+        self.assertEqual(len(hits), 1, [q['sql'] for q in hits])
+
+
+class HealthCheckTest(TestCase):
+    """健康檢查：Railway 靠它決定新容器能不能接流量"""
+
+    def test_returns_ok_when_the_database_answers(self):
+        resp = self.client.get('/healthz')
+        self.assertEqual(resp.status_code, 200)
+        self.assertTrue(resp.json()['ok'])
+
+    def test_needs_no_login(self):
+        """要登入的話 Railway 會拿到 302，判定新容器不健康。"""
+        resp = self.client.get('/healthz')
+        self.assertEqual(resp.status_code, 200)
+
+    def test_reports_503_when_the_database_is_down(self):
+        """行程活著不代表能服務 —— 資料庫連不上就要說實話。"""
+        from unittest.mock import patch as _patch
+        with _patch('attendance.health.connection') as conn:
+            conn.cursor.side_effect = Exception('connection refused')
+            resp = self.client.get('/healthz')
+        self.assertEqual(resp.status_code, 503)
+        self.assertFalse(resp.json()['ok'])
+
+    def test_stays_open_during_maintenance(self):
+        """擋掉的話維護期間的部署會被判定失敗。"""
+        from attendance.models import MaintenanceWindow
+        now = timezone.now()
+        MaintenanceWindow.objects.create(starts_at=now - timedelta(hours=1),
+                                         ends_at=now + timedelta(hours=1))
+        self.assertEqual(self.client.get('/healthz').status_code, 200)
+
+
+class RichMenuBindTimeoutTest(TestCase):
+    """綁 Rich Menu 排在 gunicorn 之前，它卡住就等於網站起不來"""
+
+    def setUp(self):
+        from datetime import time as _time
+        cache.clear()
+        self.emp = Employee.objects.create(
+            user=User.objects.create_user(username='rm1', first_name='選', last_name='單'),
+            employee_id='RM1', department='外送', line_user_id='Urm1',
+            employment_type='hourly', hourly_rate=200,
+            work_start_time=_time(9, 0), work_end_time=_time(18, 0))
+
+    @override_settings(RICHMENU_DELIVERY='r1', RICHMENU_STAFF='r2',
+                       LINE_CHANNEL_ACCESS_TOKEN='t')
+    @patch('attendance.management.commands.bind_richmenu.requests.post')
+    def test_every_request_carries_a_timeout(self, mock_post):
+        from django.core.management import call_command
+        call_command('bind_richmenu', verbosity=0)
+        self.assertTrue(mock_post.called)
+        self.assertIn('timeout', mock_post.call_args.kwargs,
+                      '沒有 timeout 的話 LINE 卡住就永遠起不來')
+        self.assertGreater(mock_post.call_args.kwargs['timeout'], 0)
+
+    @override_settings(RICHMENU_DELIVERY='r1', RICHMENU_STAFF='r2',
+                       LINE_CHANNEL_ACCESS_TOKEN='t')
+    @patch('attendance.management.commands.bind_richmenu.requests.post',
+           side_effect=Exception('LINE 掛了'))
+    def test_line_being_down_does_not_fail_the_command(self, mock_post):
+        from django.core.management import call_command
+        call_command('bind_richmenu', verbosity=0)      # 不該拋例外
+
+    @override_settings(RICHMENU_DELIVERY='r1', RICHMENU_STAFF='r2',
+                       LINE_CHANNEL_ACCESS_TOKEN='t')
+    def test_gives_up_once_the_total_budget_is_spent(self):
+        from django.core.management import call_command
+        from attendance.management.commands import bind_richmenu as cmd
+        from datetime import time as _time
+        for i in range(2, 6):
+            Employee.objects.create(
+                user=User.objects.create_user(username=f'rm{i}'),
+                employee_id=f'RM{i}', department='外送', line_user_id=f'Urm{i}',
+                employment_type='hourly', hourly_rate=200,
+                work_start_time=_time(9, 0), work_end_time=_time(18, 0))
+
+        calls = []
+        with patch.object(cmd, 'TOTAL_BUDGET', 0), \
+             patch.object(cmd.requests, 'post', side_effect=lambda *a, **k: calls.append(1)):
+            call_command('bind_richmenu', verbosity=0)
+        self.assertEqual(calls, [], '預算用完就不該再打 LINE')
+
+
+class JobAllowanceTest(TestCase):
+    """職務津貼：設在員工資料上，每月自動帶入，不用逐月補登"""
+
+    def setUp(self):
+        from datetime import time as _time
+        cache.clear()
+        User.objects.create_user(username='boss_ja', password='pass12345',
+                                 is_staff=True, is_superuser=True)
+        self.emp = Employee.objects.create(
+            user=User.objects.create_user(username='ja1', first_name='津', last_name='貼'),
+            employee_id='JA1', department='外送',
+            employment_type='hourly', hourly_rate=200, job_allowance=3000,
+            work_start_time=_time(9, 0), work_end_time=_time(18, 0),
+            work_days='0,1,2,3,4,5')
+
+    def _work(self, d):
+        for kind, hm in (('clock_in', (9, 0)), ('break_start', (12, 0)),
+                         ('break_end', (13, 0)), ('clock_out', (18, 0))):
+            AttendanceRecord.objects.create(
+                employee=self.emp, record_type=kind,
+                timestamp=timezone.make_aware(datetime(d.year, d.month, d.day, *hm)),
+                latitude=0, longitude=0, is_valid=True, distance_meters=0)
+
+    def test_it_lands_in_the_salary_without_anyone_adding_it(self):
+        from attendance.dashboard_views.base import calculate_salary
+        self._work(date(2026, 11, 3))
+        r = calculate_salary(self.emp, 2026, 11, live=True)
+        self.assertEqual(r['allowance'], 3000)
+        self.assertEqual(r['job_allowance'], 3000)
+        self.assertEqual(r['extra_allowance'], 0)
+
+    def test_it_applies_every_month_not_just_one(self):
+        from attendance.dashboard_views.base import calculate_salary
+        for m in (9, 10, 11):
+            self.assertEqual(
+                calculate_salary(self.emp, 2026, m, live=True)['job_allowance'], 3000)
+
+    def test_one_off_allowances_add_on_top(self):
+        from attendance.dashboard_views.base import calculate_salary
+        from attendance.models import MonthlyAllowance
+        MonthlyAllowance.objects.create(employee=self.emp, year=2026, month=11,
+                                        amount=1500, note='年終獎金')
+        r = calculate_salary(self.emp, 2026, 11, live=True)
+        self.assertEqual(r['allowance'], 4500)
+        self.assertEqual(r['job_allowance'], 3000)
+        self.assertEqual(r['extra_allowance'], 1500)
+
+    def test_zero_allowance_changes_nothing(self):
+        from attendance.dashboard_views.base import calculate_salary
+        self.emp.job_allowance = 0
+        self.emp.save(update_fields=['job_allowance'])
+        self.assertEqual(
+            calculate_salary(self.emp, 2026, 11, live=True)['allowance'], 0)
+
+    def test_it_is_in_the_total(self):
+        from attendance.dashboard_views.base import calculate_salary
+        self.emp.job_allowance = 0
+        self.emp.save(update_fields=['job_allowance'])
+        self._work(date(2026, 11, 3))
+        without = calculate_salary(self.emp, 2026, 11, live=True)['total']
+        self.emp.job_allowance = 3000
+        self.emp.save(update_fields=['job_allowance'])
+        with_it = calculate_salary(self.emp, 2026, 11, live=True)['total']
+        self.assertEqual(with_it - without, 3000)
+
+    def test_settling_freezes_the_amount_so_a_later_raise_does_not_change_it(self):
+        from attendance.dashboard_views.base import calculate_salary
+        from attendance.models import PayrollRecord
+        self._work(date(2026, 11, 3))
+        self.client.login(username='boss_ja', password='pass12345')
+        self.client.post('/dashboard/salary/settle/', {'year': 2026, 'month': 11})
+
+        rec = PayrollRecord.objects.get(employee=self.emp, year=2026, month=11)
+        self.assertEqual(rec.job_allowance, 3000)
+
+        self.emp.job_allowance = 8000              # 之後調薪
+        self.emp.save(update_fields=['job_allowance'])
+        r = calculate_salary(self.emp, 2026, 11)   # 已鎖定的月份
+        self.assertEqual(r['allowance'], 3000)
+        self.assertEqual(r['job_allowance'], 3000)
+
+    def test_editing_an_employee_saves_it(self):
+        self.client.login(username='boss_ja', password='pass12345')
+        resp = self.client.post(f'/dashboard/employees/{self.emp.pk}/edit/', {
+            'employee_id': 'JA1', 'department': '外送', 'first_name': '津',
+            'last_name': '貼', 'employment_type': 'hourly', 'hourly_rate': '200',
+            'job_allowance': '5500', 'work_days': '0,1,2,3,4,5',
+        })
+        self.assertIn(resp.status_code, (200, 302))
+        self.emp.refresh_from_db()
+        self.assertEqual(int(self.emp.job_allowance), 5500)
+
+    def test_employee_list_shows_it(self):
+        self.client.login(username='boss_ja', password='pass12345')
+        resp = self.client.get('/dashboard/employees/')
+        self.assertContains(resp, '職務津貼')
+        self.assertContains(resp, '3000')
+
+
+class OvertimeDecisionRollbackTest(TestCase):
+    """審核錯了要退得回來，而且要留得下痕跡"""
+
+    def setUp(self):
+        from datetime import time as _time
+        from attendance.models import OvertimeRequest
+        cache.clear()
+        self.OR = OvertimeRequest
+        self.boss = User.objects.create_user(username='boss_rb', password='pass12345',
+                                             is_staff=True, is_superuser=True)
+        self.emp = Employee.objects.create(
+            user=User.objects.create_user(username='rb1', first_name='退', last_name='回'),
+            employee_id='RB1', department='外送', line_user_id='Urb1',
+            employment_type='hourly', hourly_rate=200,
+            work_start_time=_time(9, 0), work_end_time=_time(18, 0),
+            work_days='0,1,2,3,4,5')
+        self.d = date(2026, 11, 3)
+        for k, hm in (('clock_in', (9, 0)), ('break_start', (12, 0)),
+                      ('break_end', (13, 0)), ('clock_out', (20, 0))):
+            AttendanceRecord.objects.create(
+                employee=self.emp, record_type=k,
+                timestamp=timezone.make_aware(datetime(2026, 11, 3, *hm)),
+                latitude=0, longitude=0, is_valid=True, distance_meters=0)
+        self.client.login(username='boss_rb', password='pass12345')
+        # 預設把推播擋掉，不然每次決定都會真的去打 LINE（慢又吵）
+        self._push = patch('attendance.utils.line_push.push').start()
+        self.addCleanup(patch.stopall)
+
+    def _decide(self, action, follow=False):
+        return self.client.post(
+            f'/dashboard/salary/{self.emp.pk}/overtime/decide/',
+            {'date': '2026-11-03', 'action': action}, follow=follow)
+
+    def _salary(self):
+        from attendance.dashboard_views.base import calculate_salary
+        return calculate_salary(self.emp, 2026, 11, live=True)
+
+    # --- 退得回來，而且金額跟著回來 ---
+
+    def test_approve_then_roll_back_restores_the_money(self):
+        self._decide('approve')
+        after = self._salary()
+        self.assertEqual(after['overtime'], round(200 * 2 * 4 / 3))
+        self.assertEqual(after['base'], round(480 / 60 * 200))
+
+        self._decide('deny')                       # 退回
+        back = self._salary()
+        self.assertEqual(back['overtime'], 0)
+        self.assertEqual(back['base'], round(600 / 60 * 200))   # 10 小時全部 ×1
+        self.assertEqual(self.OR.objects.get().status, self.OR.STATUS_DENIED)
+
+    def test_deny_then_approve_also_works(self):
+        self._decide('deny')
+        self.assertEqual(self._salary()['overtime'], 0)
+        self._decide('approve')
+        self.assertEqual(self._salary()['overtime'], round(200 * 2 * 4 / 3))
+
+    def test_the_buttons_are_still_there_after_a_decision(self):
+        """之前核准完按鈕就消失了，等於沒有退回的入口。"""
+        self._decide('approve')
+        resp = self.client.get(
+            f'/dashboard/salary/{self.emp.pk}/detail/?year=2026&month=11')
+        row = [x for x in resp.context['day_detail'] if x['date'] == self.d][0]
+        self.assertEqual(row['ot_status'], 'approved')
+        self.assertContains(resp, '改為不計')
+
+    # --- 一定要有回饋 ---
+
+    def test_changing_a_decision_says_what_changed(self):
+        self._decide('approve')
+        resp = self._decide('deny', follow=True)
+        msgs = [str(m) for m in resp.context['messages']]
+        self.assertTrue(any('改判' in m for m in msgs), msgs)
+
+    def test_deciding_the_same_way_twice_says_nothing_changed(self):
+        self._decide('approve')
+        resp = self._decide('approve', follow=True)
+        msgs = [str(m) for m in resp.context['messages']]
+        self.assertTrue(any('已經是' in m for m in msgs), msgs)
+
+    def test_pending_items_path_also_gives_feedback(self):
+        """以前按了拒絕完全沒反應，老闆會以為成功了。"""
+        self._decide('approve')
+        req = self.OR.objects.get()
+        resp = self.client.post(f'/dashboard/overtime/{req.pk}/deny/', follow=True)
+        msgs = [str(m) for m in resp.context['messages']]
+        self.assertTrue(msgs, '不能默默跳轉，一定要說發生了什麼')
+        req.refresh_from_db()
+        self.assertEqual(req.status, self.OR.STATUS_DENIED)
+
+    # --- 留痕 ---
+
+    def test_every_decision_is_audited(self):
+        from attendance.models import AuditLog
+        self._decide('approve')
+        self._decide('deny')
+        logs = AuditLog.objects.filter(target_model='OvertimeRequest').order_by('pk')
+        self.assertEqual(len(logs), 2)
+        self.assertEqual(logs[1].actor, self.boss)
+        self.assertEqual(logs[1].changes['status'],
+                         {'from': 'approved', 'to': 'denied'})
+        self.assertEqual(logs[1].changes['date'], '2026-11-03')
+        self.assertEqual(logs[1].changes['minutes'], 120)
+
+    def test_revision_counts_the_decisions(self):
+        self._decide('approve')
+        self._decide('deny')
+        self._decide('approve')
+        self.assertEqual(self.OR.objects.get().revision, 3)
+
+    def test_the_employee_is_told_every_time_even_when_flipping_back(self):
+        """去重是以 24 小時為期，沒有版本號的話改回原狀態就通知不到。"""
+        self._decide('approve')
+        self._decide('deny')
+        self._decide('approve')
+        self.assertEqual(self._push.call_count, 3)
+
+    # --- 鎖定月份 ---
+
+    def test_a_locked_month_refuses_the_change(self):
+        from attendance.models import PayrollRecord
+        self._decide('approve')
+        PayrollRecord.objects.create(employee=self.emp, year=2026, month=11,
+                                     locked=True)
+        resp = self._decide('deny', follow=True)
+        msgs = [str(m) for m in resp.context['messages']]
+        self.assertTrue(any('解鎖' in m for m in msgs), msgs)
+        self.assertEqual(self.OR.objects.get().status, self.OR.STATUS_APPROVED)
+
+    # --- LINE 卡片不給改判 ---
+
+    def test_line_card_will_not_flip_an_existing_decision(self):
+        """翻到舊卡片誤觸就改掉金額太危險，要改判得到後台。"""
+        from attendance.utils import overtime as ot
+        self._decide('approve')
+        req = self.OR.objects.get()
+        ok, msg = ot.decide(req, False, actor=None, allow_change=False)
+        self.assertFalse(ok)
+        self.assertIn('已經處理過', msg)
+        self.assertIn('薪資明細', msg)
+        req.refresh_from_db()
+        self.assertEqual(req.status, self.OR.STATUS_APPROVED)

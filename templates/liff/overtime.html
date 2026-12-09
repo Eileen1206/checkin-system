@@ -1,0 +1,472 @@
+<!DOCTYPE html>
+<html lang="zh-Hant">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>加班申請</title>
+<script src="https://static.line-scdn.net/liff/edge/2/sdk.js"></script>
+<style>
+  :root {
+    --cream:  #F5F0E8;
+    --ink:    #1a1a1a;
+    --muted:  #8A8A8A;
+    --line:   #ECE6DC;
+    --teal:   #27ACB2;
+    --red:    #B0382A;
+    --amber:  #9C8428;
+    --green:  #4A7C59;
+  }
+  * { box-sizing: border-box; -webkit-tap-highlight-color: transparent; }
+  body {
+    margin: 0; background: var(--cream); color: var(--ink);
+    font-family: -apple-system, BlinkMacSystemFont, 'Noto Sans TC', sans-serif;
+    padding-bottom: 104px;   /* 讓底部按鈕不要蓋到最後一列 */
+  }
+
+  /* ── 月份列 ── */
+  .monthbar {
+    display: flex; align-items: center; justify-content: space-between;
+    padding: 14px 16px 10px;
+  }
+  .monthbar h1 { margin: 0; font-size: 17px; font-weight: 700; }
+  .monthbar .who { font-size: 12px; color: var(--muted); margin-top: 2px; }
+  .navbtn {
+    border: 1px solid var(--line); background: #fff; color: var(--ink);
+    width: 36px; height: 36px; border-radius: 10px; font-size: 17px;
+    cursor: pointer; flex-shrink: 0;
+  }
+  .navbtn:disabled { opacity: .35; cursor: default; }
+
+  /* ── 摘要 ── */
+  .summary {
+    margin: 0 16px 12px; background: #fff; border-radius: 14px;
+    padding: 14px 16px; display: flex; gap: 8px;
+  }
+  .summary div { flex: 1; text-align: center; min-width: 0; }
+  .summary .n { font-size: 15px; font-weight: 700; white-space: nowrap; }
+  .summary .k { font-size: 11px; color: var(--muted); margin-top: 2px; }
+  .summary .sep { flex: 0 0 1px; background: var(--line); align-self: stretch; }
+
+  .notice {
+    margin: 0 16px 12px; padding: 10px 13px; border-radius: 12px;
+    font-size: 12.5px; line-height: 1.65;
+  }
+  .notice.warn { background: #FBF3D8; color: #7A5E12; }
+  .notice.info { background: #fff;    color: var(--muted); }
+
+  /* ── 日期列 ── */
+  .list { margin: 0 16px; }
+  .row {
+    display: flex; align-items: center; gap: 12px;
+    background: #fff; border-radius: 14px;
+    padding: 13px 15px; margin-bottom: 8px;
+    border: 2px solid transparent;
+    transition: border-color .15s, background .15s;
+  }
+  .row.selectable { cursor: pointer; }
+  .row.selectable:active { background: #FAF7F1; }
+  .row.on { border-color: var(--teal); }
+  .row.locked { opacity: .62; }
+
+  .box {
+    width: 22px; height: 22px; border-radius: 7px; flex-shrink: 0;
+    border: 2px solid #D5CEC2; background: #fff;
+    display: flex; align-items: center; justify-content: center;
+    font-size: 13px; color: #fff; font-weight: 700;
+  }
+  .row.on .box { background: var(--teal); border-color: var(--teal); }
+  .box.hidden { visibility: hidden; }
+
+  .main { flex: 1; min-width: 0; }
+  .d1 { font-size: 15px; font-weight: 600; }
+  .d1 .cls {
+    font-size: 11px; font-weight: 500; color: var(--muted);
+    border: 1px solid var(--line); border-radius: 6px;
+    padding: 1px 6px; margin-left: 7px; vertical-align: 1px;
+  }
+  .d2 { font-size: 12px; color: var(--muted); margin-top: 3px; }
+
+  .right { text-align: right; flex-shrink: 0; }
+  .hm { font-size: 15px; font-weight: 700; }
+  .tag { font-size: 11px; margin-top: 3px; }
+  .tag.pending  { color: var(--amber); }
+  .tag.approved { color: var(--green); }
+  .tag.denied   { color: var(--muted); }
+  .tag.none     { color: var(--red); }
+
+  /* ── 已提出的異議 ── */
+  .sec-title {
+    font-size: 12px; color: var(--muted); font-weight: 600;
+    margin: 22px 16px 8px; letter-spacing: .05em;
+  }
+  .dis {
+    background: #fff; border-radius: 14px; padding: 13px 15px;
+    margin: 0 16px 8px; border-left: 3px solid var(--amber);
+  }
+  .dis .top { display: flex; justify-content: space-between; gap: 10px; }
+  .dis .dd { font-size: 14px; font-weight: 600; }
+  .dis .st { font-size: 11px; flex-shrink: 0; }
+  .dis .st.pending   { color: var(--amber); }
+  .dis .st.resolved  { color: var(--green); }
+  .dis .st.dismissed { color: var(--muted); }
+  .dis .msg { font-size: 13px; color: #555; margin-top: 5px; line-height: 1.6; }
+  .dis .rep {
+    font-size: 12.5px; color: var(--ink); margin-top: 8px;
+    padding-top: 8px; border-top: 1px dashed var(--line); line-height: 1.6;
+  }
+  .dis .rep b { color: var(--muted); font-weight: 600; }
+
+  /* ── 底部送出 ── */
+  .footer {
+    position: fixed; left: 0; right: 0; bottom: 0;
+    padding: 12px 16px calc(12px + env(safe-area-inset-bottom));
+    background: rgba(245,240,232,.96);
+    backdrop-filter: blur(6px);
+    border-top: 1px solid rgba(0,0,0,.06);
+  }
+  .submit {
+    width: 100%; padding: 15px; border: none; border-radius: 14px;
+    background: var(--ink); color: #fff; font-size: 16px; font-weight: 700;
+    cursor: pointer; transition: transform .1s, background .15s;
+  }
+  .submit:active { transform: scale(.97); }
+  .submit:disabled { background: #C3BDB2; cursor: default; transform: none; }
+  .ghost {
+    width: 100%; margin-top: 8px; padding: 13px;
+    border: 1px solid var(--line); border-radius: 14px;
+    background: #fff; color: var(--ink); font-size: 14px; font-weight: 600;
+    cursor: pointer;
+  }
+  .ghost:active { background: #F3EEE6; }
+
+  /* ── 異議表單（由下往上） ── */
+  .sheet-bg {
+    position: fixed; inset: 0; background: rgba(0,0,0,.42);
+    display: none; z-index: 20;
+  }
+  .sheet-bg.on { display: block; }
+  .sheet {
+    position: fixed; left: 0; right: 0; bottom: 0; z-index: 21;
+    background: var(--cream); border-radius: 20px 20px 0 0;
+    padding: 20px 16px calc(20px + env(safe-area-inset-bottom));
+    transform: translateY(100%); transition: transform .22s ease;
+    max-height: 88vh; overflow-y: auto;
+  }
+  .sheet.on { transform: translateY(0); }
+  .sheet h2 { margin: 0 0 4px; font-size: 17px; }
+  .sheet .hint { font-size: 12.5px; color: var(--muted); line-height: 1.7; margin-bottom: 16px; }
+  .sheet label { display: block; font-size: 12px; color: var(--muted); margin-bottom: 6px; }
+  .sheet input[type=date], .sheet textarea {
+    width: 100%; font: inherit; font-size: 15px; color: var(--ink);
+    background: #fff; border: 1px solid var(--line); border-radius: 12px;
+    padding: 12px; margin-bottom: 14px; -webkit-appearance: none;
+  }
+  .sheet textarea { min-height: 110px; resize: none; line-height: 1.6; }
+  .sheet .err { font-size: 12.5px; color: var(--red); margin: -8px 0 12px; display: none; }
+  .sheet .err.on { display: block; }
+
+  /* ── 整頁狀態 ── */
+  .screen {
+    min-height: 100vh; display: flex; flex-direction: column;
+    align-items: center; justify-content: center; text-align: center; padding: 32px;
+  }
+  .screen .ic { font-size: 54px; margin-bottom: 14px; }
+  .screen .t  { font-size: 19px; font-weight: 700; margin-bottom: 8px; }
+  .screen .s  { font-size: 14px; color: var(--muted); line-height: 1.7; }
+  .spinner {
+    width: 42px; height: 42px; border: 3px solid var(--line);
+    border-top-color: var(--ink); border-radius: 50%;
+    animation: spin .8s linear infinite; margin-bottom: 18px;
+  }
+  @keyframes spin { to { transform: rotate(360deg); } }
+  .hide { display: none !important; }
+</style>
+</head>
+<body>
+
+<div id="loading" class="screen">
+  <div class="spinner"></div>
+  <div class="s">載入中…</div>
+</div>
+
+<div id="fail" class="screen hide">
+  <div class="ic">⚠️</div>
+  <div class="t">載入失敗</div>
+  <div class="s" id="fail-msg"></div>
+</div>
+
+<div id="app" class="hide">
+  <div class="monthbar">
+    <button class="navbtn" id="prev" aria-label="上個月">‹</button>
+    <div style="text-align:center">
+      <h1 id="title">—</h1>
+      <div class="who" id="who"></div>
+    </div>
+    <button class="navbtn" id="next" aria-label="下個月">›</button>
+  </div>
+
+  <div class="summary">
+    <div><div class="n" id="s-total">—</div><div class="k">本月加班</div></div>
+    <div class="sep"></div>
+    <div><div class="n" id="s-approved">—</div><div class="k">已核准</div></div>
+    <div class="sep"></div>
+    <div><div class="n" id="s-filable">—</div><div class="k">可申請</div></div>
+  </div>
+
+  <div id="notice"></div>
+  <div class="list" id="list"></div>
+  <div id="disputes"></div>
+</div>
+
+<div class="footer hide" id="footer">
+  <button class="submit" id="submit" disabled>請先勾選日期</button>
+  <button class="ghost" id="dispute-open">時數算錯了？提出異議</button>
+</div>
+
+<div class="sheet-bg" id="sheet-bg"></div>
+<div class="sheet" id="sheet">
+  <h2>提出異議</h2>
+  <p class="hint">
+    時數是從打卡紀錄算出來的。如果那天忘記打卡、或打卡時間不對，
+    算出來就會錯。選哪一天、寫清楚實際的上下班時間，老闆會去補正打卡。
+  </p>
+  <label for="dis-date">日期</label>
+  <input type="date" id="dis-date">
+  <label for="dis-msg">實際狀況</label>
+  <textarea id="dis-msg" placeholder="例如：那天做到 21:00 才走，但忘記打下班卡"></textarea>
+  <div class="err" id="dis-err"></div>
+  <button class="submit" id="dis-send">送出異議</button>
+  <button class="ghost" id="dis-cancel">取消</button>
+</div>
+
+<script>
+const LIFF_ID = "{{ liff_id }}";
+const $ = (id) => document.getElementById(id);
+
+let uid = null;
+let cur = null;                 // {year, month}
+const picked = new Set();
+
+function fail(msg) {
+  $('loading').classList.add('hide');
+  $('fail').classList.remove('hide');
+  $('fail-msg').textContent = msg;
+}
+
+async function post(url, body) {
+  const r = await fetch(url, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(body),
+  });
+  if (!r.ok) throw new Error('HTTP ' + r.status);
+  return r.json();
+}
+
+function render(data) {
+  cur = { year: data.year, month: data.month };
+  picked.clear();
+
+  $('title').textContent = `${data.year} 年 ${data.month} 月`;
+  $('who').textContent = data.name;
+  $('s-total').textContent = data.summary.total_hm || '0';
+  $('s-approved').textContent = data.summary.approved_hm || '0';
+  $('s-filable').textContent = data.summary.filable + ' 天';
+  $('next').disabled = data.is_current_month;
+
+  // 提示列：鎖定 > 補申請開放 > 沒資料
+  const n = $('notice');
+  n.innerHTML = '';
+  if (data.locked) {
+    n.innerHTML = '<div class="notice warn">這個月的薪資已經結算鎖定，不能再申請。'
+                + '需要補登請跟老闆說。</div>';
+  } else if (data.window_open) {
+    n.innerHTML = '<div class="notice warn">補申請開放中，這個月的任何一天都可以補。</div>';
+  }
+
+  const list = $('list');
+  list.innerHTML = '';
+  if (!data.days.length) {
+    list.innerHTML = '<div class="notice info">這個月沒有加班紀錄。</div>';
+  }
+
+  for (const d of data.days) {
+    const row = document.createElement('div');
+    const applied = d.status !== 'none';
+    row.className = 'row' + (d.can_file ? ' selectable' : ' locked');
+    row.dataset.date = d.date;
+
+    const tagCls = applied ? d.status : 'none';
+    // 右邊already顯示狀態了，左邊只放「還要做什麼 / 要知道什麼」
+    let sub = '';
+    if (d.status === 'denied')        sub = '時數仍照 ×1 計入薪資，只是沒有加成';
+    else if (d.status === 'pending')  sub = '等待老闆確認';
+    else if (d.status === 'approved' && d.approved_hm && d.approved_hm !== d.hm)
+                                      sub = `核准 ${d.approved_hm}`;
+    else if (!applied && d.can_file)  sub = '點一下勾選';
+    else if (!applied)                sub = d.reason || '不可申請';
+
+    row.innerHTML = `
+      <div class="box${d.can_file ? '' : ' hidden'}">✓</div>
+      <div class="main">
+        <div class="d1">${d.day} 日（${d.weekday}）<span class="cls">${d.cls}</span></div>
+        ${sub ? `<div class="d2">${sub}</div>` : ''}
+      </div>
+      <div class="right">
+        <div class="hm">${d.hm}</div>
+        <div class="tag ${tagCls}">${applied ? d.status_label : '未申請'}</div>
+      </div>`;
+
+    if (d.can_file) {
+      row.addEventListener('click', () => {
+        if (picked.has(d.date)) { picked.delete(d.date); row.classList.remove('on'); }
+        else { picked.add(d.date); row.classList.add('on'); }
+        syncSubmit();
+      });
+    }
+    list.appendChild(row);
+  }
+
+  renderDisputes(data.disputes || []);
+
+  // 異議的日期限制在這個月，且不能選未來
+  const first = `${data.year}-${String(data.month).padStart(2, '0')}-01`;
+  const lastDay = new Date(data.year, data.month, 0).getDate();
+  const di = $('dis-date');
+  di.min = first;
+  di.max = data.is_current_month
+    ? new Date().toISOString().slice(0, 10)
+    : `${data.year}-${String(data.month).padStart(2, '0')}-${lastDay}`;
+  di.value = di.max;
+
+  $('loading').classList.add('hide');
+  $('app').classList.remove('hide');
+  $('footer').classList.remove('hide');
+  syncSubmit();
+}
+
+function esc(t) {
+  return String(t).replace(/[&<>"']/g, c => (
+    { '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+}
+
+function renderDisputes(list) {
+  const box = $('disputes');
+  if (!list.length) { box.innerHTML = ''; return; }
+  box.innerHTML = '<div class="sec-title">已提出的異議</div>' + list.map(d => `
+    <div class="dis">
+      <div class="top">
+        <div class="dd">${d.day} 日（${d.weekday}）</div>
+        <div class="st ${d.status}">${d.status_label}</div>
+      </div>
+      <div class="msg">${esc(d.message)}</div>
+      ${d.reply ? `<div class="rep"><b>老闆回覆：</b>${esc(d.reply)}</div>` : ''}
+    </div>`).join('');
+}
+
+function syncSubmit() {
+  const btn = $('submit');
+  btn.disabled = picked.size === 0;
+  btn.textContent = picked.size
+    ? `送出本月申請（${picked.size} 天）`
+    : '請先勾選日期';
+}
+
+async function load(year, month) {
+  $('app').classList.add('hide');
+  $('footer').classList.add('hide');
+  $('loading').classList.remove('hide');
+  try {
+    const data = await post('/liff/overtime/list/',
+                            { line_user_id: uid, year, month });
+    if (!data.ok) return fail(data.error || '讀取失敗');
+    render(data);
+  } catch (e) {
+    fail('連線失敗，請檢查網路後重開一次。');
+  }
+}
+
+function shiftMonth(delta) {
+  let y = cur.year, m = cur.month + delta;
+  if (m < 1) { m = 12; y -= 1; }
+  if (m > 12) { m = 1; y += 1; }
+  load(y, m);
+}
+
+$('prev').addEventListener('click', () => shiftMonth(-1));
+$('next').addEventListener('click', () => shiftMonth(1));
+
+$('submit').addEventListener('click', async () => {
+  const btn = $('submit');
+  btn.disabled = true;
+  btn.textContent = '送出中…';
+  try {
+    const r = await post('/liff/overtime/submit/',
+                         { line_user_id: uid, dates: [...picked] });
+    if (!r.ok) { alert(r.error || '送出失敗'); syncSubmit(); return; }
+
+    let msg = `已送出 ${r.created.length} 天的加班申請，等待老闆確認。`;
+    if (r.rejected.length) {
+      msg += '\n\n以下沒有送出：\n'
+           + r.rejected.map(x => `・${x.date} ${x.reason}`).join('\n');
+    }
+    alert(msg);
+    if (liff.isInClient()) liff.closeWindow();
+    else load(cur.year, cur.month);
+  } catch (e) {
+    alert('連線失敗，請再試一次。');
+    syncSubmit();
+  }
+});
+
+function sheet(on) {
+  $('sheet-bg').classList.toggle('on', on);
+  $('sheet').classList.toggle('on', on);
+  if (!on) { $('dis-err').classList.remove('on'); }
+}
+$('dispute-open').addEventListener('click', () => sheet(true));
+$('dis-cancel').addEventListener('click', () => sheet(false));
+$('sheet-bg').addEventListener('click', () => sheet(false));
+
+$('dis-send').addEventListener('click', async () => {
+  const err = $('dis-err');
+  const date = $('dis-date').value;
+  const message = $('dis-msg').value.trim();
+  const show = (m) => { err.textContent = m; err.classList.add('on'); };
+
+  if (!date) return show('請選擇日期。');
+  if (message.length < 5) return show('請多寫一點，讓老闆知道實際狀況。');
+
+  const btn = $('dis-send');
+  btn.disabled = true;
+  btn.textContent = '送出中…';
+  try {
+    const r = await post('/liff/overtime/dispute/',
+                         { line_user_id: uid, date, message });
+    if (!r.ok) { show(r.error || '送出失敗'); return; }
+    sheet(false);
+    $('dis-msg').value = '';
+    alert('已送出，老闆會去核對打卡紀錄。');
+    load(cur.year, cur.month);
+  } catch (e) {
+    show('連線失敗，請再試一次。');
+  } finally {
+    btn.disabled = false;
+    btn.textContent = '送出異議';
+  }
+});
+
+(async () => {
+  try {
+    await liff.init({ liffId: LIFF_ID });
+    if (!liff.isLoggedIn()) { liff.login(); return; }
+    const profile = await liff.getProfile();
+    uid = profile.userId;
+    await load();
+  } catch (e) {
+    fail('LINE 登入失敗，請從 LINE 裡面重新開啟這個頁面。');
+  }
+})();
+</script>
+</body>
+</html>

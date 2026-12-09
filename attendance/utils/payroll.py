@@ -152,6 +152,20 @@ def day_overtime_minutes(cls, work_minutes):
     return work_minutes
 
 
+def filing_threshold_minutes():
+    from django.conf import settings
+    return getattr(settings, 'OVERTIME_MIN_MINUTES', 30)
+
+
+def worth_filing(minutes):
+    """這個時數值不值得走申請流程。
+
+    門檻以下不是「不給錢」—— 時數照樣 ×1 計入底薪，只是不列入可申請清單、
+    也不會在薪資明細上標紅要老闆逐筆決定。
+    """
+    return minutes > filing_threshold_minutes()
+
+
 def overtime_minutes(emp, d, holiday_set=None, leave_dates=None):
     """回傳 (日別, 當日加班分鐘)。
 
@@ -236,8 +250,10 @@ def monthly_work_detail(emp, year, month):
     approved_ot = {}
     # 老闆已決定「不計」的日子：錢照 ×1 給，但不再標紅提醒
     waived_ot = set()
+    ot_status = {}          # 每天的申請狀態，給薪資明細畫操作按鈕用
     for r in OvertimeRequest.objects.filter(
             employee=emp, date__year=year, date__month=month):
+        ot_status[r.date] = r.status
         if r.status == OvertimeRequest.STATUS_APPROVED:
             approved_ot[r.date] = r.minutes
         elif r.status == OvertimeRequest.STATUS_DENIED:
@@ -276,7 +292,7 @@ def monthly_work_detail(emp, year, month):
                 'hm': '—', 'normal_hours': 0.0, 'ot_hours': 0.0,
                 'ot_actual_minutes': 0, 'ot_paid_minutes': 0,
                 'ot_unapplied_minutes': 0, 'ot_unapplied_hm': '',
-                'ot_waived': False,
+                'ot_waived': False, 'ot_flagged': False, 'ot_status': 'none',
                 'base_amount': 0, 'ot_amount': 0, 'amount': 0,
                 'late_minutes': late, 'worked': False, 'punches': punches,
                 'incomplete': True, 'half_break': half_break,
@@ -330,6 +346,11 @@ def monthly_work_detail(emp, year, month):
             'ot_unapplied_minutes': ot_unapplied,
             'ot_unapplied_hm': fmt_hm(ot_unapplied) if ot_unapplied else '',
             'ot_waived': d in waived_ot,
+            'ot_status': ot_status.get(d, 'none'),
+            # 要不要在薪資明細標紅請老闆決定。未達門檻的零頭不用，
+            # 照 ×1 給就是了（ot_unapplied_minutes 本身不受門檻影響，
+            # 它要維持「逐日相加 == base + overtime」的不變量）。
+            'ot_flagged': (d not in waived_ot) and worth_filing(ot_unapplied),
             'base_amount': base_amt,
             'ot_amount': ot_amt,
             'amount': base_amt + ot_amt,
@@ -354,12 +375,10 @@ def monthly_work_detail(emp, year, month):
         'late_hm': fmt_hm(late_minutes_total),
         'incomplete_days': [x['date'] for x in detail if x['incomplete']],
         'half_break_days': [x['date'] for x in detail if x['half_break']],
-        # 「待老闆決定」的日子：有超時、沒核准，也還沒被標記不計
-        'unapplied_overtime_days': [x['date'] for x in detail
-                                    if x['ot_unapplied_minutes']
-                                    and not x['ot_waived']],
+        # 「待老闆決定」的日子：超時超過門檻、沒核准，也還沒被標記不計
+        'unapplied_overtime_days': [x['date'] for x in detail if x['ot_flagged']],
         'unapplied_overtime_minutes': sum(
-            x['ot_unapplied_minutes'] for x in detail if not x['ot_waived']),
+            x['ot_unapplied_minutes'] for x in detail if x['ot_flagged']),
     }
 
 

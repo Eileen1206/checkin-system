@@ -140,6 +140,7 @@ def salary_settle(request):
                 'base': round(r['base']),
                 'maintenance': round(r['maintenance']),
                 'allowance': round(r['allowance']),
+                'job_allowance': round(r.get('job_allowance', 0)),
                 'overtime': round(r['overtime']),
                 'deduction': round(r['deduction']),
                 'total': round(r['total']),
@@ -225,8 +226,8 @@ def overtime_decide(request, pk):
     """
     from django.contrib import messages
     from datetime import datetime as _dt
-    from ..models import OvertimeRequest, PayrollRecord
-    from ..utils import payroll as _payroll
+    from ..models import OvertimeRequest
+    from ..utils import overtime as ot_utils, payroll as _payroll
 
     emp = get_object_or_404(Employee, pk=pk)
     action = request.POST.get('action', '')
@@ -242,6 +243,16 @@ def overtime_decide(request, pk):
     if minutes <= 0:
         messages.error(request, f'{d} 沒有超時紀錄，不需要處理')
         return redirect(back)
+
+    req, _ = OvertimeRequest.objects.get_or_create(
+        employee=emp, date=d,
+        defaults={'day_class': cls, 'detected_minutes': minutes,
+                  'minutes': minutes, 'source': 'admin'},
+    )
+    ok, msg = ot_utils.decide(req, action == 'approve',
+                              actor=request.user, allow_change=True)
+    (messages.success if ok else messages.warning)(request, msg)
+    return redirect(back)
 
     status = (OvertimeRequest.STATUS_APPROVED if action == 'approve'
               else OvertimeRequest.STATUS_DENIED)
@@ -331,6 +342,8 @@ def salary_detail(request, pk):
         'missed_punch_over': result['missed_punch_over'],
         'missed_punch_dates': result['missed_punch_dates'],
         'unapplied_overtime_days': result.get('unapplied_overtime_days', []),
+        'job_allowance': result.get('job_allowance', 0),
+        'extra_allowance': result.get('extra_allowance', 0),
         'overtime_window_open': _window_open(year, month),
         'settled': result.get('settled'),
         'hourly': float(emp.hourly_rate or 0),

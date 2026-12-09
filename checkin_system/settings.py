@@ -56,6 +56,7 @@ MIDDLEWARE = [
     'django.middleware.csrf.CsrfViewMiddleware',
     'django.contrib.auth.middleware.AuthenticationMiddleware',
     'attendance.middleware.IdleSessionTimeoutMiddleware',
+    'attendance.middleware.MaintenanceModeMiddleware',
     'django.contrib.messages.middleware.MessageMiddleware',
     'django.middleware.clickjacking.XFrameOptionsMiddleware',
 ]
@@ -73,6 +74,7 @@ TEMPLATES = [
                 'django.contrib.auth.context_processors.auth',
                 'django.contrib.messages.context_processors.messages',
                 'attendance.context_processors.user_permissions',
+                'attendance.context_processors.maintenance_banner',
             ],
         },
     },
@@ -148,6 +150,7 @@ ORS_API_KEY = env('ORS_API_KEY', default='')
 
 LIFF_DELIVERY_ID       = env('LIFF_DELIVERY_ID', default='')
 LIFF_DELIVERY_ROUTE_ID = env('LIFF_DELIVERY_ROUTE_ID', default='')
+LIFF_OVERTIME_ID       = env('LIFF_OVERTIME_ID', default='')
 
 # 系統對外網址（用於 LINE push 連結）
 SITE_URL = env('SITE_URL', default='http://localhost:8000')
@@ -168,6 +171,11 @@ SESSION_COOKIE_AGE = ADMIN_SESSION_IDLE_SECONDS   # 瀏覽器端的保險
 
 # 加班申請：平常可以回頭申請幾天（更早的要人資開放補申請窗口）
 OVERTIME_SELF_FILING_DAYS = env.int('OVERTIME_SELF_FILING_DAYS', default=1)
+# 超過這個分鐘數才能申請加成（不含等於，所以 30 分整不算）。
+# 門檻以下的時數仍照 ×1 計入底薪 —— 有加班事實就有給付義務，
+# 門檻只決定「值不值得走申請與審核流程」，不是不給錢。
+# 與 OVERTIME_GRACE_SECONDS 是兩回事：那個是下班 10 分鐘內不計入工時。
+OVERTIME_MIN_MINUTES = env.int('OVERTIME_MIN_MINUTES', default=30)
 
 # 每月漏打卡次數上限，超過即在後台標紅
 MISSED_PUNCH_MONTHLY_LIMIT = env.int('MISSED_PUNCH_MONTHLY_LIMIT', default=5)
