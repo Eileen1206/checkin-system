@@ -3911,18 +3911,131 @@ class WeeklyAttendanceReportTest(TestCase):
         self.assertEqual(self._cells(self._get(), self.emps[0])[d]['status'],
                          'absent')
 
-    # --- 匯出 ---
+    # --- 匯出：整月 Excel ---
 
-    def test_csv_export(self):
-        d = self._workday(0)
+    def _month_workday(self):
+        """本月已經過去（含今天）的最後一個平日；整段都是週末就回 None。"""
+        d = self.today
+        while d.month == self.today.month:
+            if d.weekday() < 5:
+                return d
+            d -= timedelta(days=1)
+        return None
+
+    def _xlsx(self, **kw):
+        """下載匯出檔並用 openpyxl 打開。"""
+        import io
+        import openpyxl
+        kw.setdefault('year', self.today.year)
+        kw.setdefault('month', self.today.month)
+        resp = self.client.get('/reports/weekly/export/xlsx/', kw)
+        self.assertEqual(resp.status_code, 200)
+        self.assertIn('spreadsheetml', resp['Content-Type'])
+        return resp, openpyxl.load_workbook(io.BytesIO(resp.content))
+
+    def test_export_is_an_xlsx_named_after_the_month(self):
+        resp, wb = self._xlsx()
+        self.assertIn(f'attendance-{self.today.year}-{self.today.month:02d}.xlsx',
+                      resp['Content-Disposition'])
+        self.assertEqual(wb.sheetnames, ['出勤總表', '逐日明細'])
+
+    def test_export_covers_the_whole_month_not_just_the_week(self):
+        import calendar
+        _resp, wb = self._xlsx()
+        ws = wb['出勤總表']
+        last = calendar.monthrange(self.today.year, self.today.month)[1]
+        # 第 3 列是表頭：工號/姓名/部門 + 當月每一天 + 三個合計欄
+        self.assertEqual(ws.max_column, 3 + last + 3)
+        day_numbers = [ws.cell(3, 4 + i).value.split('\n')[0] for i in range(last)]
+        self.assertEqual(day_numbers, [str(i) for i in range(1, last + 1)])
+
+    def test_export_writes_hours_as_a_number_so_excel_can_sum_them(self):
+        d = self._month_workday()
         if d is None:
-            self.skipTest('本週還沒有過去的平日')
+            self.skipTest('本月還沒有過去的平日')
+        self._full_day(self.emps[0], d)                           # 8 小時
+        _resp, wb = self._xlsx()
+        ws = wb['出勤總表']
+        row = [r for r in range(4, ws.max_row + 1)
+               if ws.cell(r, 1).value == 'WK1'][0]
+        self.assertEqual(ws.cell(row, 3 + d.day).value, 8.0)
+
+    def test_detail_sheet_has_the_punch_times(self):
+        d = self._month_workday()
+        if d is None:
+            self.skipTest('本月還沒有過去的平日')
         self._full_day(self.emps[0], d)
-        resp = self._get(export='csv')
-        self.assertEqual(resp['Content-Type'], 'text/csv; charset=utf-8-sig')
-        body = resp.content.decode('utf-8-sig')
-        self.assertIn('WK1', body)
-        self.assertIn('09:00–18:00', body)
+        _resp, wb = self._xlsx()
+        ws = wb['逐日明細']
+        head = [c.value for c in ws[2]]
+        line = [[c.value for c in r] for r in ws.iter_rows(min_row=3)
+                if r[2].value == 'WK1' and r[0].value.date() == d][0]
+        got = dict(zip(head, line))
+        self.assertEqual(got['上班'], '09:00')
+        self.assertEqual(got['下班'], '18:00')
+        self.assertEqual(got['工時(小時)'], 8.0)
+        self.assertEqual(got['狀態'], '正常')
+
+    def test_detail_sheet_leaves_out_days_that_have_not_happened(self):
+        import calendar
+        last = calendar.monthrange(self.today.year, self.today.month)[1]
+        if self.today.day == last:
+            self.skipTest('今天是月底，沒有未來的日子')
+        _resp, wb = self._xlsx()
+        dates = [r[0].value.date() for r in wb['逐日明細'].iter_rows(min_row=3)]
+        self.assertTrue(dates)
+        self.assertLessEqual(max(dates), self.today)
+
+    def test_export_says_unfiled_overtime_is_still_paid(self):
+        """未申請不等於不給錢 —— 匯出檔上要寫明，這是會被拿去對帳的東西"""
+        _resp, wb = self._xlsx()
+        text = '\n'.join(str(c.value) for row in wb['出勤總表'].iter_rows()
+                         for c in row if c.value)
+        self.assertIn('×1 計入工資', text)
+
+    def test_export_respects_the_department_filter(self):
+        _resp, wb = self._xlsx(dept='內勤')
+        ws = wb['出勤總表']
+        depts = {ws.cell(r, 3).value for r in range(4, ws.max_row + 1)
+                 if str(ws.cell(r, 1).value or '').startswith('WK')}
+        self.assertEqual(depts, {'內勤'})
+
+    def test_export_falls_back_to_this_month_on_a_bad_parameter(self):
+        resp, _wb = self._xlsx(year='亂寫', month='13')
+        self.assertIn(f'attendance-{self.today.year}-{self.today.month:02d}.xlsx',
+                      resp['Content-Disposition'])
+
+    def test_export_can_pick_another_month(self):
+        resp, wb = self._xlsx(year=2026, month=2)
+        self.assertIn('attendance-2026-02.xlsx', resp['Content-Disposition'])
+        self.assertEqual(wb['出勤總表'].max_column, 3 + 28 + 3)
+
+    def test_page_offers_a_month_picker_defaulting_to_the_month_on_screen(self):
+        html = self._get().content.decode()
+        self.assertIn('/reports/weekly/export/xlsx/', html)
+        self.assertIn(f'<option value="{self.today.month}" selected>', html)
+        self.assertIn(f'<option value="{self.today.year}" selected>', html)
+
+    def test_export_query_count_does_not_grow_with_headcount(self):
+        """整月 × 全員是最容易變慢的一條路 —— 查詢數必須是固定的"""
+        from django.db import connection
+        from django.test.utils import CaptureQueriesContext
+        d = self._month_workday()
+        if d is None:
+            self.skipTest('本月還沒有過去的平日')
+        for e in self.emps:
+            self._full_day(e, d)
+        with CaptureQueriesContext(connection) as small:
+            self._xlsx()
+        base = len(small)
+
+        for i in range(4, 12):
+            e = self._emp(f'WK{i}', '外送')
+            self._full_day(e, d)
+        with CaptureQueriesContext(connection) as big:
+            self._xlsx()
+        self.assertLessEqual(len(big), base + 3,
+                             f'查詢次數從 {base} 變成 {len(big)}，像是 N+1')
 
     # --- 效能：查詢次數不能隨人數成長 ---
 
