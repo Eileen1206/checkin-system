@@ -3010,7 +3010,8 @@ class OvertimeManagerViewTest(TestCase):
         # 10 小時工時全部照 ×1 給，不是只給 8 小時
         self.assertEqual(r['base'], round(600 / 60 * 200))
 
-    def test_approve_on_locked_month_warns_that_the_amount_is_frozen(self):
+    def test_approve_on_locked_month_is_refused_not_silently_stored(self):
+        """鎖定月份的金額是凍結的，存下去只會讓人以為改好了。"""
         from attendance.models import PayrollRecord
         PayrollRecord.objects.create(employee=self.emp, year=2026, month=11,
                                      locked=True)
@@ -3019,6 +3020,8 @@ class OvertimeManagerViewTest(TestCase):
                                 follow=True)
         msgs = [str(m) for m in resp.context['messages']]
         self.assertTrue(any('解鎖' in m for m in msgs), msgs)
+        req.refresh_from_db()
+        self.assertEqual(req.status, self.OvertimeRequest.STATUS_PENDING)
 
     # --- 薪資明細逐筆決定 ---
 
@@ -4391,3 +4394,147 @@ class JobAllowanceTest(TestCase):
         resp = self.client.get('/dashboard/employees/')
         self.assertContains(resp, '職務津貼')
         self.assertContains(resp, '3000')
+
+
+class OvertimeDecisionRollbackTest(TestCase):
+    """審核錯了要退得回來，而且要留得下痕跡"""
+
+    def setUp(self):
+        from datetime import time as _time
+        from attendance.models import OvertimeRequest
+        cache.clear()
+        self.OR = OvertimeRequest
+        self.boss = User.objects.create_user(username='boss_rb', password='pass12345',
+                                             is_staff=True, is_superuser=True)
+        self.emp = Employee.objects.create(
+            user=User.objects.create_user(username='rb1', first_name='退', last_name='回'),
+            employee_id='RB1', department='外送', line_user_id='Urb1',
+            employment_type='hourly', hourly_rate=200,
+            work_start_time=_time(9, 0), work_end_time=_time(18, 0),
+            work_days='0,1,2,3,4,5')
+        self.d = date(2026, 11, 3)
+        for k, hm in (('clock_in', (9, 0)), ('break_start', (12, 0)),
+                      ('break_end', (13, 0)), ('clock_out', (20, 0))):
+            AttendanceRecord.objects.create(
+                employee=self.emp, record_type=k,
+                timestamp=timezone.make_aware(datetime(2026, 11, 3, *hm)),
+                latitude=0, longitude=0, is_valid=True, distance_meters=0)
+        self.client.login(username='boss_rb', password='pass12345')
+        # 預設把推播擋掉，不然每次決定都會真的去打 LINE（慢又吵）
+        self._push = patch('attendance.utils.line_push.push').start()
+        self.addCleanup(patch.stopall)
+
+    def _decide(self, action, follow=False):
+        return self.client.post(
+            f'/dashboard/salary/{self.emp.pk}/overtime/decide/',
+            {'date': '2026-11-03', 'action': action}, follow=follow)
+
+    def _salary(self):
+        from attendance.dashboard_views.base import calculate_salary
+        return calculate_salary(self.emp, 2026, 11, live=True)
+
+    # --- 退得回來，而且金額跟著回來 ---
+
+    def test_approve_then_roll_back_restores_the_money(self):
+        self._decide('approve')
+        after = self._salary()
+        self.assertEqual(after['overtime'], round(200 * 2 * 4 / 3))
+        self.assertEqual(after['base'], round(480 / 60 * 200))
+
+        self._decide('deny')                       # 退回
+        back = self._salary()
+        self.assertEqual(back['overtime'], 0)
+        self.assertEqual(back['base'], round(600 / 60 * 200))   # 10 小時全部 ×1
+        self.assertEqual(self.OR.objects.get().status, self.OR.STATUS_DENIED)
+
+    def test_deny_then_approve_also_works(self):
+        self._decide('deny')
+        self.assertEqual(self._salary()['overtime'], 0)
+        self._decide('approve')
+        self.assertEqual(self._salary()['overtime'], round(200 * 2 * 4 / 3))
+
+    def test_the_buttons_are_still_there_after_a_decision(self):
+        """之前核准完按鈕就消失了，等於沒有退回的入口。"""
+        self._decide('approve')
+        resp = self.client.get(
+            f'/dashboard/salary/{self.emp.pk}/detail/?year=2026&month=11')
+        row = [x for x in resp.context['day_detail'] if x['date'] == self.d][0]
+        self.assertEqual(row['ot_status'], 'approved')
+        self.assertContains(resp, '改為不計')
+
+    # --- 一定要有回饋 ---
+
+    def test_changing_a_decision_says_what_changed(self):
+        self._decide('approve')
+        resp = self._decide('deny', follow=True)
+        msgs = [str(m) for m in resp.context['messages']]
+        self.assertTrue(any('改判' in m for m in msgs), msgs)
+
+    def test_deciding_the_same_way_twice_says_nothing_changed(self):
+        self._decide('approve')
+        resp = self._decide('approve', follow=True)
+        msgs = [str(m) for m in resp.context['messages']]
+        self.assertTrue(any('已經是' in m for m in msgs), msgs)
+
+    def test_pending_items_path_also_gives_feedback(self):
+        """以前按了拒絕完全沒反應，老闆會以為成功了。"""
+        self._decide('approve')
+        req = self.OR.objects.get()
+        resp = self.client.post(f'/dashboard/overtime/{req.pk}/deny/', follow=True)
+        msgs = [str(m) for m in resp.context['messages']]
+        self.assertTrue(msgs, '不能默默跳轉，一定要說發生了什麼')
+        req.refresh_from_db()
+        self.assertEqual(req.status, self.OR.STATUS_DENIED)
+
+    # --- 留痕 ---
+
+    def test_every_decision_is_audited(self):
+        from attendance.models import AuditLog
+        self._decide('approve')
+        self._decide('deny')
+        logs = AuditLog.objects.filter(target_model='OvertimeRequest').order_by('pk')
+        self.assertEqual(len(logs), 2)
+        self.assertEqual(logs[1].actor, self.boss)
+        self.assertEqual(logs[1].changes['status'],
+                         {'from': 'approved', 'to': 'denied'})
+        self.assertEqual(logs[1].changes['date'], '2026-11-03')
+        self.assertEqual(logs[1].changes['minutes'], 120)
+
+    def test_revision_counts_the_decisions(self):
+        self._decide('approve')
+        self._decide('deny')
+        self._decide('approve')
+        self.assertEqual(self.OR.objects.get().revision, 3)
+
+    def test_the_employee_is_told_every_time_even_when_flipping_back(self):
+        """去重是以 24 小時為期，沒有版本號的話改回原狀態就通知不到。"""
+        self._decide('approve')
+        self._decide('deny')
+        self._decide('approve')
+        self.assertEqual(self._push.call_count, 3)
+
+    # --- 鎖定月份 ---
+
+    def test_a_locked_month_refuses_the_change(self):
+        from attendance.models import PayrollRecord
+        self._decide('approve')
+        PayrollRecord.objects.create(employee=self.emp, year=2026, month=11,
+                                     locked=True)
+        resp = self._decide('deny', follow=True)
+        msgs = [str(m) for m in resp.context['messages']]
+        self.assertTrue(any('解鎖' in m for m in msgs), msgs)
+        self.assertEqual(self.OR.objects.get().status, self.OR.STATUS_APPROVED)
+
+    # --- LINE 卡片不給改判 ---
+
+    def test_line_card_will_not_flip_an_existing_decision(self):
+        """翻到舊卡片誤觸就改掉金額太危險，要改判得到後台。"""
+        from attendance.utils import overtime as ot
+        self._decide('approve')
+        req = self.OR.objects.get()
+        ok, msg = ot.decide(req, False, actor=None, allow_change=False)
+        self.assertFalse(ok)
+        self.assertIn('已經處理過', msg)
+        self.assertIn('薪資明細', msg)
+        req.refresh_from_db()
+        self.assertEqual(req.status, self.OR.STATUS_APPROVED)

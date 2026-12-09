@@ -229,15 +229,13 @@ def handle_postback(event):
 
     if action == 'ot_approve_all':
         from .models import OvertimeRequest
+        from .utils import overtime as ot_utils
         pks = line_overtime.pop_batch(params.get('b', ''))
         done = 0
         for req in OvertimeRequest.objects.select_related('employee__user').filter(
                 pk__in=pks, status=OvertimeRequest.STATUS_PENDING):
-            req.status = OvertimeRequest.STATUS_APPROVED
-            req.processed_at = timezone.now()
-            req.save(update_fields=['status', 'processed_at'])
-            line_overtime.notify_employee(req, True)
-            done += 1
+            if ot_utils.decide(req, True, actor=None, allow_change=False)[0]:
+                done += 1
         text = (f'已核准 {done} 天的加班' if done
                 else '⚠️ 這批申請已經處理過了')
         with ApiClient(configuration) as api_client:
@@ -256,22 +254,15 @@ def handle_postback(event):
 
     if action in ('ot_approve', 'ot_deny'):
         from .models import OvertimeRequest
-        approved = action == 'ot_approve'
+        from .utils import overtime as ot_utils
         try:
             req = OvertimeRequest.objects.select_related('employee__user').get(
                 pk=params.get('pk'))
-            emp_name = req.employee.user.get_full_name() or req.employee.user.username
-            if req.status == OvertimeRequest.STATUS_PENDING:
-                req.status = (OvertimeRequest.STATUS_APPROVED if approved
-                              else OvertimeRequest.STATUS_DENIED)
-                req.processed_at = timezone.now()
-                req.save(update_fields=['status', 'processed_at'])
-                line_overtime.notify_employee(req, approved)
-                verb = '已核准' if approved else '已拒絕'
-                reply_msg = TextMessage(
-                    text=f'{verb} {emp_name} {req.date} 的加班 {req.hm}')
-            else:
-                reply_msg = TextMessage(text='⚠️ 此加班申請已處理過了')
+            # LINE 卡片不給改判 —— 翻到舊卡片誤觸就改掉金額太危險，
+            # 要改判請到薪資明細，那邊有確認對話框
+            ok, text = ot_utils.decide(req, action == 'ot_approve',
+                                       actor=None, allow_change=False)
+            reply_msg = TextMessage(text=text if ok else f'⚠️ {text}')
         except OvertimeRequest.DoesNotExist:
             reply_msg = TextMessage(text='⚠️ 找不到此加班申請')
         with ApiClient(configuration) as api_client:

@@ -250,8 +250,10 @@ def monthly_work_detail(emp, year, month):
     approved_ot = {}
     # 老闆已決定「不計」的日子：錢照 ×1 給，但不再標紅提醒
     waived_ot = set()
+    ot_status = {}          # 每天的申請狀態，給薪資明細畫操作按鈕用
     for r in OvertimeRequest.objects.filter(
             employee=emp, date__year=year, date__month=month):
+        ot_status[r.date] = r.status
         if r.status == OvertimeRequest.STATUS_APPROVED:
             approved_ot[r.date] = r.minutes
         elif r.status == OvertimeRequest.STATUS_DENIED:
@@ -290,7 +292,7 @@ def monthly_work_detail(emp, year, month):
                 'hm': '—', 'normal_hours': 0.0, 'ot_hours': 0.0,
                 'ot_actual_minutes': 0, 'ot_paid_minutes': 0,
                 'ot_unapplied_minutes': 0, 'ot_unapplied_hm': '',
-                'ot_waived': False, 'ot_flagged': False,
+                'ot_waived': False, 'ot_flagged': False, 'ot_status': 'none',
                 'base_amount': 0, 'ot_amount': 0, 'amount': 0,
                 'late_minutes': late, 'worked': False, 'punches': punches,
                 'incomplete': True, 'half_break': half_break,
@@ -344,6 +346,7 @@ def monthly_work_detail(emp, year, month):
             'ot_unapplied_minutes': ot_unapplied,
             'ot_unapplied_hm': fmt_hm(ot_unapplied) if ot_unapplied else '',
             'ot_waived': d in waived_ot,
+            'ot_status': ot_status.get(d, 'none'),
             # 要不要在薪資明細標紅請老闆決定。未達門檻的零頭不用，
             # 照 ×1 給就是了（ot_unapplied_minutes 本身不受門檻影響，
             # 它要維持「逐日相加 == base + overtime」的不變量）。

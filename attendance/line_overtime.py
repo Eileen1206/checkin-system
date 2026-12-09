@@ -200,9 +200,11 @@ def notify_employee(req, approved):
         text = f'✅ {when} 的加班申請已核准：{req.hm}'
     else:
         text = f'❌ {when} 的加班申請未核准。\n該時段仍會照一般工資計算。'
+    # 鍵帶 revision：改判是新的一次決定，不能被 24 小時的去重擋掉
     line_push.push_once(
         emp.line_user_id, text,
-        dedupe_key=f'ot_req_emp_{req.pk}_{"approved" if approved else "denied"}',
+        dedupe_key=f'ot_req_emp_{req.pk}_{req.revision}_'
+                   f'{"approved" if approved else "denied"}',
     )
 
 

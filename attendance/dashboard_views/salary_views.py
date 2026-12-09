@@ -226,8 +226,8 @@ def overtime_decide(request, pk):
     """
     from django.contrib import messages
     from datetime import datetime as _dt
-    from ..models import OvertimeRequest, PayrollRecord
-    from ..utils import payroll as _payroll
+    from ..models import OvertimeRequest
+    from ..utils import overtime as ot_utils, payroll as _payroll
 
     emp = get_object_or_404(Employee, pk=pk)
     action = request.POST.get('action', '')
@@ -243,6 +243,16 @@ def overtime_decide(request, pk):
     if minutes <= 0:
         messages.error(request, f'{d} 沒有超時紀錄，不需要處理')
         return redirect(back)
+
+    req, _ = OvertimeRequest.objects.get_or_create(
+        employee=emp, date=d,
+        defaults={'day_class': cls, 'detected_minutes': minutes,
+                  'minutes': minutes, 'source': 'admin'},
+    )
+    ok, msg = ot_utils.decide(req, action == 'approve',
+                              actor=request.user, allow_change=True)
+    (messages.success if ok else messages.warning)(request, msg)
+    return redirect(back)
 
     status = (OvertimeRequest.STATUS_APPROVED if action == 'approve'
               else OvertimeRequest.STATUS_DENIED)

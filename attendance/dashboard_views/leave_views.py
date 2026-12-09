@@ -82,30 +82,13 @@ def pending_items(request):
 
 
 def _process_overtime_request(request, pk, approved):
-    """核准／拒絕加班申請。核准後才會套加成倍率。"""
-    from .. import line_overtime
+    """核准／拒絕加班申請。實際邏輯在 utils.overtime.decide()，三個入口共用。"""
+    from ..utils import overtime as ot
 
-    req = get_object_or_404(OvertimeRequest, pk=pk)
-    emp_name = req.employee.user.get_full_name() or req.employee.user.username
-
-    if req.status == OvertimeRequest.STATUS_PENDING:
-        req.status = (OvertimeRequest.STATUS_APPROVED if approved
-                      else OvertimeRequest.STATUS_DENIED)
-        req.processed_at = timezone.now()
-        req.processed_by = request.user
-        req.save(update_fields=['status', 'processed_at', 'processed_by'])
-        line_overtime.notify_employee(req, approved)
-
-        if approved:
-            note = ''
-            if PayrollRecord.objects.filter(
-                    employee=req.employee, year=req.date.year,
-                    month=req.date.month, locked=True).exists():
-                note = '（該月已結算鎖定，金額不會變動，需先解鎖再重新結算）'
-            messages.success(request, f'已核准 {emp_name} {req.date} 的加班 {req.hm}{note}')
-        else:
-            messages.warning(request, f'已拒絕 {emp_name} {req.date} 的加班申請')
-
+    req = get_object_or_404(
+        OvertimeRequest.objects.select_related('employee__user'), pk=pk)
+    ok, msg = ot.decide(req, approved, actor=request.user, allow_change=True)
+    (messages.success if ok else messages.warning)(request, msg)
     return redirect(request.META.get('HTTP_REFERER') or 'dashboard:pending_items')
 
 

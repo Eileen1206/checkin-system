@@ -360,6 +360,9 @@ class OvertimeRequest(models.Model):
                               default=STATUS_PENDING)
     source = models.CharField('來源', max_length=10, choices=SOURCE_CHOICES, default='line')
     requested_at = models.DateTimeField('申請時間', auto_now_add=True)
+    revision = models.PositiveIntegerField(
+        '已決定次數', default=0,
+        help_text='每次核准／拒絕都加一。通知的去重鍵帶著它，改判才通知得到員工')
     processed_at = models.DateTimeField('處理時間', null=True, blank=True)
     processed_by = models.ForeignKey(User, on_delete=models.SET_NULL, null=True, blank=True,
                                      related_name='processed_overtime', verbose_name='處理者')
