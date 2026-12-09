@@ -136,9 +136,13 @@ def _submit(employee, line_user_id, draft):
 
     # 以送出當下重新計算，避免草稿放太久期間打卡被改過
     cls, minutes = payroll.overtime_minutes(employee, d)
-    if minutes <= 0:
+    if not payroll.worth_filing(minutes):
         line_ui.clear_draft(DRAFT_PREFIX, line_user_id)
-        return [TextMessage(text='這天的打卡紀錄沒有加班時數，可能已經被修改過。')]
+        note = ('這天的打卡紀錄沒有加班時數，可能已經被修改過。' if minutes <= 0 else
+                f'這天超時只有 {payroll.fmt_hm(minutes)}，未滿 '
+                f'{payroll.filing_threshold_minutes()} 分鐘不需要申請。\n'
+                f'時數仍會照常計薪，只是沒有加成。')
+        return [TextMessage(text=note)]
 
     req, created = OvertimeRequest.objects.get_or_create(
         employee=employee, date=d,

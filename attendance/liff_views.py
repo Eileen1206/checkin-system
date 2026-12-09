@@ -424,8 +424,10 @@ def liff_overtime_submit(request):
             continue
 
         cls, minutes = payroll.overtime_minutes(emp, d)
-        if minutes <= 0:
-            rejected.append({'date': str(d), 'reason': '這天沒有加班時數'})
+        if not payroll.worth_filing(minutes):
+            reason = ('這天沒有加班時數' if minutes <= 0 else
+                      f'超時未滿 {payroll.filing_threshold_minutes()} 分鐘，不需要申請')
+            rejected.append({'date': str(d), 'reason': reason})
             continue
 
         req, is_new = OvertimeRequest.objects.get_or_create(

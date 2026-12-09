@@ -177,7 +177,7 @@
     <tbody class="divide-y divide-gray-50">
       {% for x in day_detail %}
       <tr class="hover:bg-amber-50/30
-        {% if x.incomplete %}bg-[#FBF3D8]/40{% elif x.half_break %}bg-[#F6E4E0]/40{% elif x.ot_unapplied_minutes and not x.ot_waived %}bg-[#F6E4E0]/40{% endif %}">
+        {% if x.incomplete %}bg-[#FBF3D8]/40{% elif x.half_break %}bg-[#F6E4E0]/40{% elif x.ot_flagged %}bg-[#F6E4E0]/40{% endif %}">
         <td class="px-5 py-2.5 text-gray-700">
           {{ x.date|date:"m/d" }}
           {% if x.late_minutes %}
@@ -207,8 +207,8 @@
         <td class="px-2 py-2.5 text-right text-gray-600">{{ x.hm }}</td>
         <td class="px-2 py-2.5 text-right text-gray-500">{% if x.base_amount %}{{ x.base_amount|floatformat:0 }}{% else %}—{% endif %}</td>
         <td class="px-2 py-2.5 text-right text-gray-500">
-          {% if x.ot_amount %}{{ x.ot_amount|floatformat:0 }}{% elif x.ot_waived %}<span class="text-xs text-gray-400">不計加成</span>{% elif not x.ot_unapplied_minutes %}—{% endif %}
-          {% if x.ot_unapplied_minutes and not x.ot_waived %}
+          {% if x.ot_amount %}{{ x.ot_amount|floatformat:0 }}{% elif x.ot_waived %}<span class="text-xs text-gray-400">不計加成</span>{% elif not x.ot_flagged %}—{% endif %}
+          {% if x.ot_flagged %}
             <div class="text-[11px] text-[#B0382A] font-medium">超時 {{ x.ot_unapplied_hm }} 未申請</div>
             <div class="flex gap-1 justify-end mt-1">
               <form method="post" action="{% url 'dashboard:overtime_decide' emp.pk %}">

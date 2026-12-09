@@ -3543,3 +3543,174 @@ class AttendanceDisputeTest(TestCase):
         self.assertNotEqual(resp.status_code, 302)
         dp.refresh_from_db()
         self.assertEqual(dp.status, self.Dispute.STATUS_PENDING)
+
+
+class OvertimeFilingThresholdTest(TestCase):
+    """申請門檻：超過 30 分鐘才值得走申請流程。
+
+    門檻以下不是不給錢 —— 時數照樣 ×1 計入底薪，只是不能申請加成、
+    薪資明細也不標紅。這組測試最重要的是守住「錢不能少給」。
+    """
+
+    def setUp(self):
+        from datetime import time as _time
+        from attendance.models import OvertimeRequest
+        cache.clear()
+        self.OvertimeRequest = OvertimeRequest
+        self.emp = Employee.objects.create(
+            user=User.objects.create_user(username='th1', password='x',
+                                          first_name='丁', last_name='黃'),
+            employee_id='TH1', department='外送', line_user_id='Uthr1',
+            employment_type='hourly', hourly_rate=200,
+            work_start_time=_time(9, 0), work_end_time=_time(18, 0),
+            work_days='0,1,2,3,4,5')
+        self.today = timezone.localdate()
+
+    def _weekday_back(self, n):
+        d, found = self.today, 0
+        while True:
+            d -= timedelta(days=1)
+            if d.weekday() < 5:
+                found += 1
+                if found == n:
+                    return d
+
+    def _work(self, d, out_h, out_m=0):
+        """打滿四張卡。9:00 上班、午休一小時，所以超時 = 下班 − 18:00。"""
+        for kind, hm in (('clock_in', (9, 0)), ('break_start', (12, 0)),
+                         ('break_end', (13, 0)), ('clock_out', (out_h, out_m))):
+            AttendanceRecord.objects.create(
+                employee=self.emp, record_type=kind,
+                timestamp=timezone.make_aware(datetime(d.year, d.month, d.day, *hm)),
+                latitude=0, longitude=0, is_valid=True, distance_meters=0)
+
+    # --- 邊界 ---
+
+    def test_boundary_is_strictly_more_than_thirty(self):
+        from attendance.utils import payroll as pr
+        self.assertFalse(pr.worth_filing(29))
+        self.assertFalse(pr.worth_filing(30))      # 「超過」半小時，30 分整不算
+        self.assertTrue(pr.worth_filing(31))
+
+    def test_thirty_one_minutes_is_offered_but_thirty_is_not(self):
+        from attendance.utils import overtime
+        d31 = self._weekday_back(1)
+        self._work(d31, 18, 31)
+        d30 = self._weekday_back(2)
+        self._work(d30, 18, 30)
+        with override_settings(OVERTIME_SELF_FILING_DAYS=7):
+            offered = {x['date'] for x in overtime.filable_days(self.emp)}
+        self.assertIn(d31, offered)
+        self.assertNotIn(d30, offered)
+
+    @override_settings(OVERTIME_MIN_MINUTES=0)
+    def test_threshold_can_be_turned_off(self):
+        from attendance.utils import overtime
+        d = self._weekday_back(1)
+        self._work(d, 18, 20)
+        with override_settings(OVERTIME_SELF_FILING_DAYS=7):
+            self.assertIn(d, {x['date'] for x in overtime.filable_days(self.emp)})
+
+    # --- 錢不能少給（最關鍵）---
+
+    def test_below_threshold_minutes_are_still_paid_at_single_rate(self):
+        from attendance.dashboard_views.base import calculate_salary
+        d = date(2026, 11, 3)                      # 週二，平日
+        self._work(d, 18, 20)                      # 超時 20 分，未達門檻
+        r = calculate_salary(self.emp, 2026, 11, live=True)
+
+        self.assertEqual(r['overtime'], 0)                     # 沒有加成
+        # 但 8 小時 20 分一分鐘都沒少：500 分 × (200/60)
+        self.assertEqual(r['base'], round(500 / 60 * 200))
+        self.assertEqual(r['work_minutes'], 500)
+
+    def test_amount_invariant_still_holds_below_threshold(self):
+        from attendance.dashboard_views.base import calculate_salary
+        self._work(date(2026, 11, 3), 18, 20)      # 未達門檻
+        self._work(date(2026, 11, 4), 20, 0)       # 超時 2 小時，達門檻
+        r = calculate_salary(self.emp, 2026, 11, live=True)
+        self.assertEqual(sum(x['amount'] for x in r['day_detail']),
+                         r['base'] + r['overtime'])
+
+    def test_below_threshold_days_are_not_flagged_for_the_boss(self):
+        from attendance.dashboard_views.base import calculate_salary
+        small, big = date(2026, 11, 3), date(2026, 11, 4)
+        self._work(small, 18, 20)
+        self._work(big, 20, 0)
+        r = calculate_salary(self.emp, 2026, 11, live=True)
+        self.assertEqual(r['unapplied_overtime_days'], [big])
+
+        rows = {x['date']: x for x in r['day_detail']}
+        self.assertFalse(rows[small]['ot_flagged'])
+        self.assertEqual(rows[small]['ot_unapplied_minutes'], 20)  # 數字仍在
+        self.assertTrue(rows[big]['ot_flagged'])
+
+    def test_leftover_after_partial_approval_stops_being_flagged(self):
+        from attendance.dashboard_views.base import calculate_salary
+        d = date(2026, 11, 3)
+        self._work(d, 20, 0)                       # 超時 120 分
+        self.OvertimeRequest.objects.create(
+            employee=self.emp, date=d, day_class='平日',
+            detected_minutes=120, minutes=95, source='admin',
+            status=self.OvertimeRequest.STATUS_APPROVED,
+            processed_at=timezone.now())           # 只核准 95 分，剩 25 分
+        r = calculate_salary(self.emp, 2026, 11, live=True)
+        row = r['day_detail'][0]
+        self.assertEqual(row['ot_unapplied_minutes'], 25)
+        self.assertFalse(row['ot_flagged'])
+        self.assertEqual(r['unapplied_overtime_days'], [])
+
+    # --- 送出端 ---
+
+    @override_settings(OVERTIME_SELF_FILING_DAYS=7)
+    def test_liff_submit_is_blocked_with_a_reason(self):
+        d = self._weekday_back(1)
+        self._work(d, 18, 20)
+        r = self.client.post(
+            '/liff/overtime/submit/',
+            json.dumps({'line_user_id': 'Uthr1', 'dates': [d.isoformat()]}),
+            content_type='application/json').json()
+        self.assertEqual(r['created'], [])
+        self.assertIn('未滿 30 分鐘', r['rejected'][0]['reason'])
+        self.assertEqual(self.OvertimeRequest.objects.count(), 0)
+
+    @override_settings(OVERTIME_SELF_FILING_DAYS=7)
+    def test_line_submit_is_blocked_and_says_it_is_still_paid(self):
+        from attendance import line_overtime, line_ui
+        d = self._weekday_back(1)
+        self._work(d, 18, 20)
+        line_ui.set_draft('ot', 'Uthr1', {'date': d.isoformat()})
+        msgs = line_overtime.handle_postback(
+            self.emp, 'Uthr1', 'ot_submit', {}, {})
+        text = msgs[0].text
+        self.assertIn('未滿 30 分鐘', text)
+        self.assertIn('仍會照常計薪', text)
+        self.assertEqual(self.OvertimeRequest.objects.count(), 0)
+
+    # --- 員工看得到原因 ---
+
+    @override_settings(OVERTIME_SELF_FILING_DAYS=7)
+    def test_month_view_still_lists_it_with_the_reason(self):
+        from attendance.utils import overtime
+        d = self._weekday_back(1)                  # 要在期限內，否則先擋在期限那關
+        self._work(d, 18, 20)
+        row = [x for x in overtime.month_view(self.emp, d.year, d.month)['days']
+               if x['date'] == d.isoformat()][0]
+        self.assertFalse(row['can_file'])
+        self.assertIn('未滿 30 分鐘', row['reason'])
+        self.assertIn('照常計薪', row['reason'])       # 別讓員工以為被吃掉
+
+    @override_settings(OVERTIME_SELF_FILING_DAYS=0)
+    def test_expiry_reason_wins_over_the_threshold_one(self):
+        """過期又未達門檻時，先講過期 —— 那是員工比較需要知道的。"""
+        from attendance.utils import overtime
+        d = self._weekday_back(2)
+        self._work(d, 18, 20)
+        row = [x for x in overtime.month_view(self.emp, d.year, d.month)['days']
+               if x['date'] == d.isoformat()][0]
+        self.assertIn('申請期限', row['reason'])
+
+    def test_no_days_reason_explains_the_threshold(self):
+        from attendance.utils import overtime
+        self._work(self.today - timedelta(days=1), 18, 20)
+        self.assertIn('未滿 30 分鐘', overtime.no_days_reason(self.emp))

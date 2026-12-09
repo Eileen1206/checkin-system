@@ -28,7 +28,11 @@ def is_locked(emp, year, month):
 
 
 def can_file(emp, d, today=None):
-    """回傳 (可否申請, 不可的原因)。原因是給員工看的句子。"""
+    """這個日期在不在申請期限內。回傳 (可否, 原因)，原因是給員工看的句子。
+
+    只管期限，不管時數 —— 時數門檻由呼叫端用 payroll.worth_filing() 判斷，
+    訊息才分得出「那天根本沒加班」與「有但未達門檻」。
+    """
     today = today or timezone.localdate()
 
     if d > today:
@@ -58,11 +62,11 @@ def filable_days(emp, today=None, limit=10):
         d = today - timedelta(days=back)
         if d in 已申請:
             continue
+        cls, minutes = payroll.overtime_minutes(emp, d)
+        if not payroll.worth_filing(minutes):
+            continue
         ok, _ = can_file(emp, d, today)
         if not ok:
-            continue
-        cls, minutes = payroll.overtime_minutes(emp, d)
-        if minutes <= 0:
             continue
         results.append({
             'date': d, 'cls': cls, 'minutes': minutes,
@@ -76,12 +80,13 @@ def filable_days(emp, today=None, limit=10):
 def no_days_reason(emp, today=None):
     """沒有可申請的日子時，告訴員工為什麼。"""
     today = today or timezone.localdate()
-    recent_ot = any(
-        payroll.overtime_minutes(emp, today - timedelta(days=b))[1] > 0
-        for b in range(0, 8)
-    )
-    if not recent_ot:
+    recent = [payroll.overtime_minutes(emp, today - timedelta(days=b))[1]
+              for b in range(0, 8)]
+    if not any(recent):
         return '最近沒有加班紀錄。'
+    if not any(payroll.worth_filing(m) for m in recent):
+        return (f'最近的超時都未滿 {payroll.filing_threshold_minutes()} 分鐘，'
+                f'不需要申請。\n這些時數仍會照常計薪，只是沒有加成。')
     if not window_is_open(today.year, today.month):
         return ('可申請的日子都申請過了。\n'
                 '更早的要等人資開放補申請。')
@@ -125,6 +130,10 @@ def month_view(emp, year, month, today=None):
         req = reqs.get(d)
         status = req.status if req else 'none'
         ok, reason = can_file(emp, d, today)
+        if ok and not payroll.worth_filing(minutes):
+            ok, reason = False, (
+                f'超時未滿 {payroll.filing_threshold_minutes()} 分鐘，不需要申請。'
+                f'時數仍會照常計薪，只是沒有加成。')
         # 已經申請過的就不用再申請了，不是「不能」
         if req:
             ok, reason = False, ''
