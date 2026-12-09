@@ -109,8 +109,10 @@ LINE_CHANNEL_ACCESS_TOKEN=
 LINE_BOT_BASIC_ID=
 MANAGER_LINE_USER_ID=
 
-# LINE LIFF
+# LINE LIFF（見下方「LIFF 設定」）
 LIFF_DELIVERY_ID=
+LIFF_DELIVERY_ROUTE_ID=
+LIFF_OVERTIME_ID=
 
 # LINE Rich Menu
 RICHMENU_DELIVERY=
@@ -127,6 +129,26 @@ ORS_API_KEY=
 # RFID
 RFID_API_KEY=
 ```
+
+### LIFF 設定
+
+員工端有三個網頁跑在 LINE 裡面，各自要一組 LIFF ID。到 LINE Developers
+Console → 你的 **LINE Login** channel → **LIFF** 分頁 → Add，一個頁面建一個：
+
+| 環境變數 | Endpoint URL | 用途 |
+|---|---|---|
+| `LIFF_DELIVERY_ID` | `https://你的網域/liff/delivery/` | 送貨完成（GPS 驗證） |
+| `LIFF_DELIVERY_ROUTE_ID` | `https://你的網域/liff/delivery/route/` | 送貨路線 |
+| `LIFF_OVERTIME_ID` | `https://你的網域/liff/overtime/` | 加班申請、工時異議 |
+
+三個都選 **Size = Full**，並保留預設的 `profile` 權限 —— 頁面是靠它認出
+是哪位員工的。建好後複製 LIFF ID（形如 `2001234567-AbCdEfGh`）填進環境變數。
+
+部署在 Railway 的話，環境變數在 **專案 → 點進該 service → Variables**
+分頁新增，存檔會自動觸發重新部署。
+
+`LIFF_OVERTIME_ID` 沒設的話，員工在 LINE 打「加班」只會看到
+「請聯絡管理員」—— 加班申請已經全部改由網頁受理，沒有別的管道。
 
 ---
 
