@@ -103,7 +103,7 @@ def _welcome_flex():
                             "type": "box", "layout": "horizontal",
                             "contents": [
                                 {"type": "text", "text": "加班", "flex": 5, "size": "sm", "color": "#333333"},
-                                {"type": "text", "text": "申請加班，時數由打卡計算", "flex": 8, "size": "sm", "color": "#888888", "wrap": True}
+                                {"type": "text", "text": "開網頁申請，整月一次勾選", "flex": 8, "size": "sm", "color": "#888888", "wrap": True}
                             ]
                         },
                         {

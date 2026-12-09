@@ -113,8 +113,29 @@
                {% if only_issues %}checked{% endif %}>
         只看有狀況的
       </label>
-      <a href="?week={{ monday|date:'Y-m-d' }}{% if dept %}&dept={{ dept }}{% endif %}&export=csv"
-         class="px-3 py-2 rounded-xl border border-gray-200 bg-white text-sm text-gray-600 hover:bg-gray-50 whitespace-nowrap">匯出 CSV</a>
+    </form>
+
+    {# ── 匯出：整月，不是畫面上這一週 ── #}
+    <form method="get" action="{% url 'reports:weekly_monthly_xlsx' %}"
+          class="flex items-center gap-1.5 flex-wrap">
+      <select name="year"
+              class="px-2.5 py-2 rounded-xl border border-gray-200 bg-white text-sm">
+        {% for y in export_years %}
+        <option value="{{ y }}" {% if y == year %}selected{% endif %}>{{ y }}</option>
+        {% endfor %}
+      </select>
+      <select name="month"
+              class="px-2.5 py-2 rounded-xl border border-gray-200 bg-white text-sm">
+        {% for m in export_months %}
+        <option value="{{ m }}" {% if m == month %}selected{% endif %}>{{ m }}月</option>
+        {% endfor %}
+      </select>
+      {% if dept %}<input type="hidden" name="dept" value="{{ dept }}">{% endif %}
+      {% if only_issues %}<input type="hidden" name="issues" value="1">{% endif %}
+      <button type="submit"
+              class="px-3 py-2 rounded-xl border border-gray-200 bg-white text-sm text-gray-600 hover:bg-gray-50 whitespace-nowrap">
+        匯出整月 Excel
+      </button>
     </form>
   </div>
 

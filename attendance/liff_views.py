@@ -425,8 +425,11 @@ def liff_overtime_submit(request):
 
         cls, minutes = payroll.overtime_minutes(emp, d)
         if not payroll.worth_filing(minutes):
+            # 「不需要申請」不等於「不給錢」—— 訊息一定要帶出仍會計薪，
+            # 不然員工會以為這段時間被吃掉了
             reason = ('這天沒有加班時數' if minutes <= 0 else
-                      f'超時未滿 {payroll.filing_threshold_minutes()} 分鐘，不需要申請')
+                      f'超時未滿 {payroll.filing_threshold_minutes()} 分鐘，'
+                      f'不需要申請（時數仍會照常計薪，只是沒有加成）')
             rejected.append({'date': str(d), 'reason': reason})
             continue
 

@@ -329,8 +329,8 @@ class LeaveRequest(models.Model):
 class OvertimeRequest(models.Model):
     """加班申請：有核准才套加成倍率。
 
-    時數由系統從打卡算出（detected_minutes），員工在 LINE 按確認即可，
-    不用自己填數字。老闆核准時可以改小（minutes），但不會超過實際超時。
+    時數由系統從打卡算出（detected_minutes），員工在網頁上勾選要申請的日子
+    即可，不用自己填數字。老闆核准時可以改小（minutes），但不會超過實際超時。
 
     未申請或未核准的超時時數仍照 ×1 計入底薪 —— 只要出勤紀錄顯示有加班
     事實，雇主就有給付義務，「沒申請」只能等於「沒有加成」。
