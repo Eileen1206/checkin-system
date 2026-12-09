@@ -171,8 +171,12 @@
             {# 出勤 #}
             <p class="nav-section">出勤</p>
             <a href="{% url 'reports:report' %}"
-               class="nav-item {% if 'report' in request.resolver_match.url_name %}active{% endif %}">
+               class="nav-item {% if request.resolver_match.url_name == 'report' %}active{% endif %}">
                 <i class="fa-solid fa-chart-bar"></i> 出勤報表
+            </a>
+            <a href="{% url 'reports:weekly' %}"
+               class="nav-item {% if request.resolver_match.url_name == 'weekly' %}active{% endif %}">
+                <i class="fa-solid fa-table-list"></i> 出勤週表
             </a>
 
             {# 送貨 #}

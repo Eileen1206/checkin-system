@@ -63,8 +63,12 @@ def scheduled_times(employee, date):
 
 
 
-def get_work_minutes(employee, date=None):
+def get_work_minutes(employee, date=None, punches=None, sched=None):
     """回傳某天的計薪分鐘數（整數分鐘，不做任何半小時進位）。
+
+    punches / sched 是給批次頁面（出勤週表）用的：先一次撈好整週的打卡與
+    班別再餵進來，避免每一格都重打一次資料庫。不給就照原本自己查，
+    行為完全一樣 —— 計薪規則只有這一份，不另寫第二套。
 
     計薪區間：
     - 起點：排班上班時間與實際打卡取「晚」的那個。
@@ -75,17 +79,21 @@ def get_work_minutes(employee, date=None):
       改為標記待校對，由老闆補上正確時間。
     """
     date = date or timezone.localdate()
-    sched_start, sched_end = scheduled_times(employee, date)
+    sched_start, sched_end = (sched if sched is not None
+                              else scheduled_times(employee, date))
 
-    clock_in = AttendanceRecord.objects.filter(
-        employee=employee, timestamp__date=date, record_type='clock_in'
-    ).first()
+    def _punch(kind):
+        if punches is not None:
+            return punches.get(kind)
+        return AttendanceRecord.objects.filter(
+            employee=employee, timestamp__date=date, record_type=kind
+        ).first()
+
+    clock_in = _punch('clock_in')
     if clock_in is None:
         return 0
 
-    clock_out = AttendanceRecord.objects.filter(
-        employee=employee, timestamp__date=date, record_type='clock_out'
-    ).first()
+    clock_out = _punch('clock_out')
     if clock_out:
         end_time = clock_out.timestamp
         if sched_end:
@@ -115,12 +123,8 @@ def get_work_minutes(employee, date=None):
     total_seconds = max((end_time - start_time).total_seconds(), 0)
 
     # 扣除午休（只扣落在計薪區間內的部分）
-    break_start = AttendanceRecord.objects.filter(
-        employee=employee, timestamp__date=date, record_type='break_start'
-    ).first()
-    break_end = AttendanceRecord.objects.filter(
-        employee=employee, timestamp__date=date, record_type='break_end'
-    ).first()
+    break_start = _punch('break_start')
+    break_end = _punch('break_end')
 
     if break_start and break_end:
         eff_start = max(break_start.timestamp, start_time)

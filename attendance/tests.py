@@ -3714,3 +3714,301 @@ class OvertimeFilingThresholdTest(TestCase):
         from attendance.utils import overtime
         self._work(self.today - timedelta(days=1), 18, 20)
         self.assertIn('未滿 30 分鐘', overtime.no_days_reason(self.emp))
+
+
+class WeeklyAttendanceReportTest(TestCase):
+    """出勤週表：一週一頁，橫向看完所有人"""
+
+    def setUp(self):
+        from datetime import time as _time
+        cache.clear()
+        User.objects.create_user(username='boss_wk', password='pass12345',
+                                 is_staff=True, is_superuser=True)
+        self.client.login(username='boss_wk', password='pass12345')
+        self.today = timezone.localdate()
+        self.monday = self.today - timedelta(days=self.today.weekday())
+        self.emps = [self._emp(f'WK{i}', '外送' if i % 2 else '內勤')
+                     for i in range(1, 4)]
+
+    def _emp(self, code, dept):
+        from datetime import time as _time
+        return Employee.objects.create(
+            user=User.objects.create_user(username=code.lower(),
+                                          first_name=code, last_name='王'),
+            employee_id=code, department=dept,
+            employment_type='hourly', hourly_rate=200,
+            work_start_time=_time(9, 0), work_end_time=_time(18, 0),
+            work_days='0,1,2,3,4')
+
+    def _punch(self, emp, d, kind, h, m=0):
+        AttendanceRecord.objects.create(
+            employee=emp, record_type=kind,
+            timestamp=timezone.make_aware(datetime(d.year, d.month, d.day, h, m)),
+            latitude=0, longitude=0, is_valid=True, distance_meters=0)
+
+    def _full_day(self, emp, d, out_h=18, out_m=0, in_m=0):
+        self._punch(emp, d, 'clock_in', 9, in_m)
+        self._punch(emp, d, 'break_start', 12)
+        self._punch(emp, d, 'break_end', 13)
+        self._punch(emp, d, 'clock_out', out_h, out_m)
+
+    def _get(self, **kw):
+        kw.setdefault('week', self.monday.isoformat())
+        return self.client.get('/reports/weekly/', kw)
+
+    def _cells(self, resp, emp):
+        row = [r for r in resp.context['rows'] if r['emp'] == emp][0]
+        return {c['date']: c for c in row['cells']}
+
+    def _workday(self, n=0):
+        """本週第 n 個已經過去（或今天）的平日。"""
+        for i in range(7):
+            d = self.monday + timedelta(days=i)
+            if d.weekday() < 5 and d <= self.today:
+                if n == 0:
+                    return d
+                n -= 1
+        return None
+
+    # --- 基本 ---
+
+    def test_page_renders_a_row_per_employee_and_seven_columns(self):
+        resp = self._get()
+        self.assertEqual(resp.status_code, 200)
+        self.assertEqual(len(resp.context['rows']), 3)
+        self.assertEqual(len(resp.context['days']), 7)
+        self.assertEqual(resp.context['days'][0], self.monday)
+        self.assertEqual(resp.context['days'][0].weekday(), 0)   # 週一起算
+
+    def test_week_parameter_snaps_to_that_weeks_monday(self):
+        wed = self.monday - timedelta(days=5)                    # 上週某天
+        resp = self.client.get('/reports/weekly/', {'week': wed.isoformat()})
+        self.assertEqual(resp.context['monday'], wed - timedelta(days=wed.weekday()))
+
+    def test_bad_week_parameter_falls_back_to_this_week(self):
+        resp = self.client.get('/reports/weekly/', {'week': '亂寫'})
+        self.assertEqual(resp.context['monday'], self.monday)
+
+    # --- 格子狀態 ---
+
+    def test_statuses(self):
+        d = self._workday(0)
+        if d is None:
+            self.skipTest('本週還沒有過去的平日')
+        self._full_day(self.emps[0], d)                           # 正常
+        self._full_day(self.emps[1], d, in_m=40)                  # 遲到 40 分
+        self._punch(self.emps[2], d, 'clock_in', 9)               # 缺下班卡
+
+        cells = [self._cells(self._get(), e)[d] for e in self.emps]
+        self.assertEqual(cells[0]['status'], 'normal')
+        self.assertEqual(cells[1]['status'], 'late')
+        self.assertEqual(cells[1]['late_minutes'], 40)
+        self.assertEqual(cells[2]['status'], 'missing')
+
+    def test_full_day_leave_is_not_absence(self):
+        d = self._workday(0)
+        if d is None:
+            self.skipTest('本週還沒有過去的平日')
+        LeaveRecord.objects.create(employee=self.emps[0], date=d,
+                                   kind='leave', hours=8)
+        self.assertEqual(self._cells(self._get(), self.emps[0])[d]['status'], 'leave')
+
+    def test_future_days_are_blank_not_absent(self):
+        future = self.monday + timedelta(days=6)
+        if future <= self.today:
+            self.skipTest('本週已經過完')
+        self.assertEqual(
+            self._cells(self._get(), self.emps[0])[future]['status'], 'future')
+
+    # --- 加班狀態 ---
+
+    def test_overtime_shows_whether_it_was_filed(self):
+        from attendance.models import OvertimeRequest
+        from attendance.utils import payroll
+        d = self._workday(0)
+        if d is None:
+            self.skipTest('本週還沒有過去的平日')
+        for e in self.emps[:2]:
+            self._full_day(e, d, out_h=20)                        # 超時 2 小時
+        cls, m = payroll.overtime_minutes(self.emps[0], d)
+        OvertimeRequest.objects.create(
+            employee=self.emps[0], date=d, day_class=cls,
+            detected_minutes=m, minutes=m, source='line',
+            status=OvertimeRequest.STATUS_APPROVED, processed_at=timezone.now())
+
+        resp = self._get()
+        self.assertEqual(self._cells(resp, self.emps[0])[d]['ot_state'], 'approved')
+        self.assertEqual(self._cells(resp, self.emps[1])[d]['ot_state'], 'none')
+
+    def test_overtime_below_the_filing_threshold_is_not_tagged(self):
+        d = self._workday(0)
+        if d is None:
+            self.skipTest('本週還沒有過去的平日')
+        self._full_day(self.emps[0], d, out_h=18, out_m=20)       # 只超時 20 分
+        cell = self._cells(self._get(), self.emps[0])[d]
+        self.assertEqual(cell['ot_state'], '')                    # 不標，免得變噪音
+        self.assertEqual(cell['minutes'], 500)                    # 但時數照算
+
+    # --- 合計 ---
+
+    def test_row_and_column_totals(self):
+        d = self._workday(0)
+        if d is None:
+            self.skipTest('本週還沒有過去的平日')
+        self._full_day(self.emps[0], d)                           # 8 小時
+        self._full_day(self.emps[1], d)                           # 8 小時
+        resp = self._get()
+        row = [r for r in resp.context['rows'] if r['emp'] == self.emps[0]][0]
+        self.assertEqual(row['total_minutes'], 480)
+        idx = (d - self.monday).days
+        self.assertEqual(resp.context['day_hours'][idx], 16.0)
+        self.assertEqual(resp.context['grand_hours'], 16.0)
+
+    def test_future_columns_have_no_total(self):
+        future = self.monday + timedelta(days=6)
+        if future <= self.today:
+            self.skipTest('本週已經過完')
+        self.assertIsNone(self._get().context['day_hours'][6])
+
+    # --- 篩選 ---
+
+    def test_department_filter(self):
+        resp = self._get(dept='內勤')
+        self.assertTrue(all(r['emp'].department == '內勤' for r in resp.context['rows']))
+        self.assertTrue(resp.context['rows'])
+
+    def _clean_week(self, emp, **kw):
+        """把本週已過去的平日全部打滿，這個人才算「沒狀況」。
+
+        只打一天的話，其他平日會被判成缺勤 —— 那本來就是該被看見的狀況。
+        """
+        for i in range(7):
+            d = self.monday + timedelta(days=i)
+            if d.weekday() < 5 and d <= self.today:
+                self._full_day(emp, d, **kw)
+
+    def test_only_issues_hides_the_people_with_nothing_wrong(self):
+        if self._workday(0) is None:
+            self.skipTest('本週還沒有過去的平日')
+        self._clean_week(self.emps[0])                            # 整週正常
+        self._clean_week(self.emps[1], in_m=40)                   # 整週遲到
+        self._clean_week(self.emps[2])                            # 整週正常
+        rows = self._get(issues='1').context['rows']
+        self.assertEqual([r['emp'] for r in rows], [self.emps[1]])
+
+    def test_a_weekday_with_no_punches_at_all_counts_as_absent(self):
+        d = self._workday(0)
+        if d is None:
+            self.skipTest('本週還沒有過去的平日')
+        self.assertEqual(self._cells(self._get(), self.emps[0])[d]['status'],
+                         'absent')
+
+    # --- 匯出 ---
+
+    def test_csv_export(self):
+        d = self._workday(0)
+        if d is None:
+            self.skipTest('本週還沒有過去的平日')
+        self._full_day(self.emps[0], d)
+        resp = self._get(export='csv')
+        self.assertEqual(resp['Content-Type'], 'text/csv; charset=utf-8-sig')
+        body = resp.content.decode('utf-8-sig')
+        self.assertIn('WK1', body)
+        self.assertIn('09:00–18:00', body)
+
+    # --- 效能：查詢次數不能隨人數成長 ---
+
+    def test_query_count_does_not_grow_with_headcount(self):
+        d = self._workday(0)
+        if d is None:
+            self.skipTest('本週還沒有過去的平日')
+        for e in self.emps:
+            self._full_day(e, d)
+
+        from django.db import connection
+        from django.test.utils import CaptureQueriesContext
+        with CaptureQueriesContext(connection) as small:
+            self._get()
+        base = len(small)
+
+        for i in range(4, 12):                                    # 再加八個人
+            e = self._emp(f'WK{i}', '外送')
+            self._full_day(e, d)
+        with CaptureQueriesContext(connection) as big:
+            resp = self._get()
+        self.assertEqual(len(resp.context['rows']), 11)
+        # 容許少數幾次差異（部門清單之類），但不能是 N+1
+        self.assertLessEqual(len(big), base + 3,
+                             f'查詢次數從 {base} 變成 {len(big)}，像是 N+1')
+
+
+class WorkMinutesBatchingTest(TestCase):
+    """get_work_minutes 餵進預撈資料時，結果必須跟自己查完全一樣"""
+
+    def setUp(self):
+        from datetime import time as _time
+        cache.clear()
+        self.emp = Employee.objects.create(
+            user=User.objects.create_user(username='bt1', first_name='批', last_name='次'),
+            employee_id='BT1', department='外送',
+            employment_type='hourly', hourly_rate=200,
+            work_start_time=_time(9, 0), work_end_time=_time(18, 0),
+            work_days='0,1,2,3,4')
+        self.d = date(2026, 11, 3)
+
+    def _punch(self, kind, h, m=0):
+        AttendanceRecord.objects.create(
+            employee=self.emp, record_type=kind,
+            timestamp=timezone.make_aware(datetime(2026, 11, 3, h, m)),
+            latitude=0, longitude=0, is_valid=True, distance_meters=0)
+
+    def _both_ways(self):
+        from attendance.dashboard_views.base import get_work_minutes, scheduled_times
+        punches = {}
+        for r in AttendanceRecord.objects.filter(
+                employee=self.emp, timestamp__date=self.d).order_by('timestamp'):
+            punches.setdefault(r.record_type, r)
+        plain = get_work_minutes(self.emp, self.d)
+        fed = get_work_minutes(self.emp, self.d, punches=punches,
+                               sched=scheduled_times(self.emp, self.d))
+        return plain, fed
+
+    def test_same_for_a_normal_day(self):
+        for k, h in (('clock_in', 9), ('break_start', 12),
+                     ('break_end', 13), ('clock_out', 18)):
+            self._punch(k, h)
+        plain, fed = self._both_ways()
+        self.assertEqual(plain, 480)
+        self.assertEqual(fed, plain)
+
+    def test_same_when_the_clock_out_is_missing(self):
+        self._punch('clock_in', 9)
+        plain, fed = self._both_ways()
+        self.assertEqual(plain, 0)
+        self.assertEqual(fed, plain)
+
+    def test_same_with_overtime_and_only_one_break_card(self):
+        self._punch('clock_in', 9)
+        self._punch('break_start', 12)          # 午休只打一張 → 不扣
+        self._punch('clock_out', 20)
+        plain, fed = self._both_ways()
+        self.assertEqual(plain, 660)
+        self.assertEqual(fed, plain)
+
+    def test_same_when_a_shift_override_applies(self):
+        from attendance.models import ShiftOverride
+        from datetime import time as _time
+        ShiftOverride.objects.create(employee=self.emp, date=self.d,
+                                     start_time=_time(13, 0), end_time=_time(18, 0))
+        self._punch('clock_in', 13)
+        self._punch('clock_out', 18)
+        plain, fed = self._both_ways()
+        self.assertEqual(plain, 300)
+        self.assertEqual(fed, plain)
+
+    def test_feeding_no_punches_means_no_punches(self):
+        from attendance.dashboard_views.base import get_work_minutes
+        self._punch('clock_in', 9)
+        self._punch('clock_out', 18)
+        self.assertEqual(get_work_minutes(self.emp, self.d, punches={},
+                                          sched=(None, None)), 0)
