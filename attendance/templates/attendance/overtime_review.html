@@ -1,0 +1,373 @@
+{% extends "attendance/base.html" %}
+{% block title %}加班審核{% endblock %}
+{% block page_title %}加班審核{% endblock %}
+{% block content %}
+
+<style>
+  .ot-row td { padding: .55rem .5rem; }
+  .ot-punch { font-variant-numeric: tabular-nums; }
+  .ot-miss { color:#C9CBC9; border:1px dashed #D8D8D6; border-radius:.35rem; padding:0 .3rem; }
+  .chip { font-size:11px; padding:1px 7px; border-radius:999px; white-space:nowrap; }
+  .chip-pending  { background:#FAF3DE; color:#6B5A14; }
+  .chip-none     { background:#F6E4E0; color:#8C2C1F; }
+  .chip-approved { background:#E4EDE4; color:#2F3B2F; }
+  .chip-denied   { background:#F1F1F0; color:#8A8A8A; }
+</style>
+
+<div class="space-y-5">
+
+  {# ── 工具列 ── #}
+  <div class="flex items-center gap-2 flex-wrap">
+    <form method="get" class="flex items-center gap-1.5">
+      <select name="year" onchange="this.form.submit()"
+              class="px-2.5 py-2 rounded-xl border border-gray-200 bg-white text-sm">
+        {% for y in years %}<option value="{{ y }}" {% if y == year %}selected{% endif %}>{{ y }}</option>{% endfor %}
+      </select>
+      <select name="month" onchange="this.form.submit()"
+              class="px-2.5 py-2 rounded-xl border border-gray-200 bg-white text-sm">
+        {% for m in months %}<option value="{{ m }}" {% if m == month %}selected{% endif %}>{{ m }}月</option>{% endfor %}
+      </select>
+      <input type="hidden" name="show" value="{{ show }}">
+    </form>
+
+    <div class="flex rounded-xl border border-gray-200 bg-white overflow-hidden text-sm">
+      <a href="?year={{ year }}&month={{ month }}&show=todo"
+         class="px-3 py-2 {% if show == 'todo' %}bg-gray-900 text-white{% else %}text-gray-600 hover:bg-gray-50{% endif %}">待處理</a>
+      <a href="?year={{ year }}&month={{ month }}&show=done"
+         class="px-3 py-2 border-l border-gray-200 {% if show == 'done' %}bg-gray-900 text-white{% else %}text-gray-600 hover:bg-gray-50{% endif %}">已處理</a>
+      <a href="?year={{ year }}&month={{ month }}&show=all"
+         class="px-3 py-2 border-l border-gray-200 {% if show == 'all' %}bg-gray-900 text-white{% else %}text-gray-600 hover:bg-gray-50{% endif %}">全部</a>
+    </div>
+
+    <div class="flex-1"></div>
+
+    {% if todo_days %}
+    <span class="text-sm text-gray-500">待處理 <strong class="text-gray-800">{{ todo_days }}</strong> 天・合計 {{ todo_hm }}</span>
+    {% endif %}
+  </div>
+
+  {% if older %}
+  <a href="?year={{ older_month|date:'Y' }}&month={{ older_month|date:'n' }}&show=todo"
+     class="block px-5 py-3 rounded-2xl bg-[#FAF3DE] border border-[#E3D4A8] text-sm text-[#6B5A14] hover:bg-[#F5EBCE]">
+    ⏳ 還有 {{ older }} 件更早月份的申請沒處理 —— 換個月份看看
+  </a>
+  {% endif %}
+
+  {# ── 加班 ── #}
+  {% if groups %}
+  <form method="post" action="{% url 'dashboard:overtime_batch' %}" id="batchForm"
+        onsubmit="return confirmBatch(event)">
+    {% csrf_token %}
+    <input type="hidden" name="next" value="{{ request.get_full_path }}">
+    <input type="hidden" name="action" id="batchAction" value="approve">
+
+    {% for g in groups %}
+    <div class="bg-white rounded-2xl shadow-sm border border-gray-100 overflow-hidden mb-4">
+      <div class="px-5 py-3 flex items-center gap-3 flex-wrap border-b border-gray-50 bg-gray-50/50">
+        <label class="flex items-center gap-2 cursor-pointer">
+          <input type="checkbox" class="grp" data-grp="{{ g.emp.pk }}" onchange="toggleGroup(this)">
+          <span class="font-semibold text-gray-800 text-sm">
+            {{ g.emp.user.get_full_name|default:g.emp.user.username }}
+          </span>
+        </label>
+        <span class="text-xs text-gray-400">{{ g.emp.department }}</span>
+        {% if g.todo %}
+        <span class="chip chip-pending">待處理 {{ g.todo }} 天・{{ g.todo_hm }}</span>
+        {% endif %}
+        <div class="flex-1"></div>
+        <a href="{% url 'dashboard:salary_detail' g.emp.pk %}?year={{ year }}&month={{ month }}"
+           class="text-xs text-gray-400 hover:text-gray-700 underline">看薪資明細</a>
+      </div>
+
+      <table class="w-full text-sm">
+        <tbody class="divide-y divide-gray-50">
+        {% for it in g.items %}
+          <tr class="ot-row hover:bg-amber-50/20">
+            <td class="pl-5 w-8">
+              {% if it.is_todo %}
+              <input type="checkbox" name="item" value="{{ g.emp.pk }}:{{ it.date|date:'Y-m-d' }}"
+                     class="it it-{{ g.emp.pk }}" onchange="refresh()">
+              {% endif %}
+            </td>
+            <td class="whitespace-nowrap text-gray-700">
+              {{ it.date|date:"m/d" }}<span class="text-gray-400 ml-1">{{ it.weekday }}</span>
+            </td>
+            <td class="text-xs text-gray-400 whitespace-nowrap">{{ it.cls }}</td>
+
+            <td class="ot-punch text-gray-600 whitespace-nowrap">
+              {% for p in it.punches %}
+                {% if p.time %}{{ p.time }}{% else %}<span class="ot-miss">{{ p.label }}</span>{% endif %}
+                {% if not forloop.last %}<span class="text-gray-200 mx-0.5">·</span>{% endif %}
+              {% endfor %}
+            </td>
+
+            <td class="text-right text-gray-500 whitespace-nowrap">{{ it.work_hm }}</td>
+            <td class="text-right font-semibold text-gray-800 whitespace-nowrap">超時 {{ it.ot_hm }}</td>
+
+            <td class="whitespace-nowrap">
+              {% if it.flag %}<span class="chip chip-none">{{ it.flag }}{% if it.late_minutes %} {{ it.late_minutes }}分{% endif %}</span>{% endif %}
+            </td>
+
+            <td class="whitespace-nowrap">
+              {% if it.status == 'pending' %}<span class="chip chip-pending">👤 已申請</span>
+              {% elif it.status == 'none' %}<span class="chip chip-none">無人申請</span>
+              {% elif it.status == 'approved' %}<span class="chip chip-approved">已核准 {{ it.approved_hm }}{% if it.trimmed %}（已調整）{% endif %}</span>
+              {% else %}<span class="chip chip-denied">不計加成</span>{% endif %}
+            </td>
+
+            <td class="pr-5 text-right whitespace-nowrap">
+              <button type="button"
+                      onclick="openOne('{{ g.emp.pk }}', '{{ it.date|date:'Y-m-d' }}', '{{ g.emp.user.get_full_name|default:g.emp.user.username|escapejs }}', '{{ it.date|date:'n/j' }}', '{{ it.ot_hm }}', {{ it.ot_minutes }}, '{{ it.status }}')"
+                      class="px-2.5 py-1 rounded-lg text-xs border border-gray-200 text-gray-600 hover:bg-gray-50">
+                {% if it.is_todo %}處理{% else %}改判{% endif %}
+              </button>
+            </td>
+          </tr>
+        {% endfor %}
+        </tbody>
+      </table>
+    </div>
+    {% endfor %}
+
+    {# ── 批次列 ── #}
+    <div id="batchBar"
+         class="hidden sticky bottom-4 z-20 mx-auto max-w-2xl px-5 py-3 rounded-2xl bg-gray-900 text-white shadow-lg flex items-center gap-3 flex-wrap">
+      <span class="text-sm">已選 <strong id="batchCount">0</strong> 天</span>
+      <div class="flex-1"></div>
+      <button type="submit" onclick="document.getElementById('batchAction').value='approve'"
+              class="px-4 py-2 rounded-xl bg-emerald-500 hover:bg-emerald-600 text-sm font-medium">核准選取的</button>
+      <button type="submit" onclick="document.getElementById('batchAction').value='deny'"
+              class="px-4 py-2 rounded-xl border border-white/25 hover:bg-white/10 text-sm">不計</button>
+    </div>
+  </form>
+  {% else %}
+  <div class="bg-white rounded-2xl shadow-sm border border-gray-100 px-5 py-10 text-center text-sm text-gray-400">
+    {% if show == 'todo' %}✓ {{ year }} 年 {{ month }} 月的加班都處理完了{% else %}這個月沒有加班紀錄{% endif %}
+  </div>
+  {% endif %}
+
+  {# ── 工時異議 ── #}
+  <div>
+    <div class="flex items-center gap-2 mb-3">
+      <p class="text-xs font-semibold text-gray-400 uppercase tracking-widest">工時異議</p>
+      {% if disputes %}<span class="chip chip-none">{{ disputes|length }}</span>{% endif %}
+    </div>
+
+    {% if disputes %}
+    <div class="space-y-3">
+      {% for dp in disputes %}
+      <div class="bg-white rounded-2xl shadow-sm border border-gray-100 px-5 py-4">
+        <div class="flex items-center gap-3 flex-wrap mb-2">
+          <span class="font-semibold text-gray-800 text-sm">{{ dp.employee.user.get_full_name|default:dp.employee.user.username }}</span>
+          <span class="text-sm text-gray-600">{{ dp.date|date:"n/j（D）" }}</span>
+          <span class="text-xs text-gray-400">系統算出加班 {{ dp.ot_hm }}</span>
+        </div>
+        <p class="text-sm text-gray-700 mb-3">「{{ dp.message }}」</p>
+        <div class="flex items-center gap-2 flex-wrap">
+          <div class="ot-punch text-sm text-gray-600">
+            {% for p in dp.punch_list %}
+              {% if p.time %}
+                <button type="button" onclick="editPunch({{ p.id }}, '{{ p.time }}')"
+                        class="px-1 rounded hover:bg-gray-100">{{ p.time }}</button>
+              {% else %}
+                <button type="button"
+                        onclick="addPunch('{{ dp.employee.pk }}', '{{ dp.date|date:'Y-m-d' }}', '{{ p.key }}', '{{ p.label }}')"
+                        class="ot-miss hover:text-gray-700">{{ p.label }}</button>
+              {% endif %}
+              {% if not forloop.last %}<span class="text-gray-200 mx-0.5">·</span>{% endif %}
+            {% endfor %}
+          </div>
+          <span class="text-xs text-gray-300">← 點時間可改，點虛線框可補登</span>
+          <div class="flex-1"></div>
+          <button type="button" onclick="openDispute({{ dp.pk }}, 'resolve', '{{ dp.employee.user.get_full_name|default:dp.employee.user.username|escapejs }}', '{{ dp.date|date:'n/j' }}')"
+                  class="px-3 py-1.5 rounded-xl bg-gray-900 text-white text-xs hover:bg-gray-700">已處理・回覆</button>
+          <button type="button" onclick="openDispute({{ dp.pk }}, 'dismiss', '{{ dp.employee.user.get_full_name|default:dp.employee.user.username|escapejs }}', '{{ dp.date|date:'n/j' }}')"
+                  class="px-3 py-1.5 rounded-xl border border-gray-200 text-gray-500 text-xs hover:bg-gray-50">不受理</button>
+        </div>
+      </div>
+      {% endfor %}
+    </div>
+    {% else %}
+    <div class="bg-white rounded-2xl shadow-sm border border-gray-100 px-5 py-8 text-center text-sm text-gray-400">
+      ✓ 沒有待處理的工時異議
+    </div>
+    {% endif %}
+  </div>
+
+  <p class="text-xs text-gray-400 leading-relaxed">
+    未申請、未核准或未滿 {{ threshold }} 分鐘的超時，時數一律照 ×1 計入工資，只是沒有加成倍率 ——
+    出勤紀錄顯示有加班事實，工資就不能不給。審核決定的是「要不要加成」，不是「要不要給錢」。
+  </p>
+</div>
+
+{# ═══ 彈窗：單筆處理 ═══ #}
+<div id="oneModal" class="hidden fixed inset-0 bg-black/40 z-50 flex items-center justify-center px-4">
+  <form method="post" action="{% url 'dashboard:overtime_batch' %}"
+        class="bg-white rounded-2xl w-full max-w-sm p-6 space-y-4">
+    {% csrf_token %}
+    <input type="hidden" name="next" value="{{ request.get_full_path }}">
+    <input type="hidden" name="item" id="oneItem">
+    <input type="hidden" name="action" id="oneAction" value="approve">
+
+    <div>
+      <p class="font-semibold text-gray-800" id="oneTitle">—</p>
+      <p class="text-xs text-gray-400 mt-0.5" id="oneSub">—</p>
+    </div>
+
+    <div>
+      <label class="block text-xs text-gray-500 mb-1">核准時數（小時）</label>
+      <input type="number" step="0.25" min="0" name="minutes" id="oneMinutes"
+             class="w-full px-3 py-2 border border-gray-200 rounded-xl text-sm">
+      <p class="text-[11px] text-gray-400 mt-1">
+        可以調小（例如只認到整點）。要調大請先補正打卡 —— 核准不能無中生有。
+      </p>
+    </div>
+
+    <div class="flex gap-2 pt-1">
+      <button type="submit" onclick="document.getElementById('oneAction').value='approve'"
+              class="flex-1 px-4 py-2.5 rounded-xl bg-emerald-500 hover:bg-emerald-600 text-white text-sm font-medium">核准</button>
+      <button type="submit" onclick="document.getElementById('oneAction').value='deny'"
+              class="px-4 py-2.5 rounded-xl border border-gray-200 text-gray-600 text-sm hover:bg-gray-50">不計</button>
+      <button type="button" onclick="closeModal('oneModal')"
+              class="px-4 py-2.5 rounded-xl text-gray-400 text-sm hover:bg-gray-50">取消</button>
+    </div>
+  </form>
+</div>
+
+{# ═══ 彈窗：異議回覆 ═══ #}
+<div id="dpModal" class="hidden fixed inset-0 bg-black/40 z-50 flex items-center justify-center px-4">
+  <form method="post" id="dpForm" class="bg-white rounded-2xl w-full max-w-sm p-6 space-y-4">
+    {% csrf_token %}
+    <input type="hidden" name="action" id="dpAction">
+    <p class="font-semibold text-gray-800" id="dpTitle">—</p>
+    <div>
+      <label class="block text-xs text-gray-500 mb-1">回覆員工（會推播給他）</label>
+      <textarea name="reply" id="dpReply" rows="3"
+                class="w-full px-3 py-2 border border-gray-200 rounded-xl text-sm"
+                placeholder="例：已補上 11/6 的下班卡 20:10，工時已更正"></textarea>
+    </div>
+    <div class="flex gap-2">
+      <button type="submit" class="flex-1 px-4 py-2.5 rounded-xl bg-gray-900 text-white text-sm font-medium">送出</button>
+      <button type="button" onclick="closeModal('dpModal')"
+              class="px-4 py-2.5 rounded-xl text-gray-400 text-sm hover:bg-gray-50">取消</button>
+    </div>
+  </form>
+</div>
+
+{# ═══ 彈窗：改打卡 ═══ #}
+<div id="pcModal" class="hidden fixed inset-0 bg-black/40 z-50 flex items-center justify-center px-4">
+  <div class="bg-white rounded-2xl w-full max-w-xs p-6 space-y-4">
+    <p class="font-semibold text-gray-800" id="pcTitle">修改打卡時間</p>
+    <input type="time" id="pcTime" class="w-full px-3 py-2 border border-gray-200 rounded-xl text-sm">
+    <p id="pcMsg" class="hidden text-xs text-[#B0382A]"></p>
+    <div class="flex gap-2">
+      <button type="button" onclick="savePunch()"
+              class="flex-1 px-4 py-2.5 rounded-xl bg-gray-900 text-white text-sm font-medium">儲存</button>
+      <button type="button" onclick="closeModal('pcModal')"
+              class="px-4 py-2.5 rounded-xl text-gray-400 text-sm hover:bg-gray-50">取消</button>
+    </div>
+  </div>
+</div>
+
+{# 補登打卡走既有的表單端點 #}
+<form method="post" action="{% url 'dashboard:add_record' %}" id="addForm" class="hidden">
+  {% csrf_token %}
+  <input type="hidden" name="employee_id" id="addEmp">
+  <input type="hidden" name="date" id="addDate">
+  <input type="hidden" name="record_type" id="addType">
+  <input type="hidden" name="time" id="addTime">
+  <input type="hidden" name="next" value="{{ request.get_full_path }}">
+</form>
+
+<script>
+const CSRF = "{{ csrf_token }}";
+const EDIT_URL = "{% url 'reports:edit_record' 0 %}";
+const DISPUTE_URL = "{% url 'dashboard:dispute_handle' 0 %}";
+
+function closeModal(id) { document.getElementById(id).classList.add('hidden'); }
+
+/* ── 批次選取 ── */
+function refresh() {
+  const n = document.querySelectorAll('input.it:checked').length;
+  document.getElementById('batchCount').textContent = n;
+  document.getElementById('batchBar').classList.toggle('hidden', n === 0);
+}
+function toggleGroup(box) {
+  document.querySelectorAll('.it-' + box.dataset.grp).forEach(c => { c.checked = box.checked; });
+  refresh();
+}
+function confirmBatch(ev) {
+  const n = document.querySelectorAll('input.it:checked').length;
+  if (!n) return false;
+  const approve = document.getElementById('batchAction').value === 'approve';
+  const what = approve ? '核准（會套加成倍率、金額重算）' : '標記不計加成';
+  return confirm(`將把 ${n} 天的加班${what}。\n\n要繼續嗎？`);
+}
+
+/* ── 單筆處理 ── */
+function openOne(empPk, dateStr, name, dateLabel, otHm, otMinutes, status) {
+  document.getElementById('oneItem').value = empPk + ':' + dateStr;
+  document.getElementById('oneTitle').textContent = `${name}　${dateLabel}`;
+  document.getElementById('oneSub').textContent =
+    `系統偵測超時 ${otHm}` + (status === 'pending' ? '・員工已申請' :
+                              status === 'none' ? '・無人申請' : '・已處理過，這是改判');
+  document.getElementById('oneMinutes').value = (otMinutes / 60).toFixed(2).replace(/\.?0+$/, '');
+  document.getElementById('oneMinutes').max = (otMinutes / 60).toFixed(2);
+  document.getElementById('oneModal').classList.remove('hidden');
+}
+
+/* ── 異議 ── */
+function openDispute(pk, action, name, dateLabel) {
+  document.getElementById('dpForm').action = DISPUTE_URL.replace('/0/', `/${pk}/`);
+  document.getElementById('dpAction').value = action;
+  document.getElementById('dpTitle').textContent =
+    `${name}　${dateLabel}　${action === 'resolve' ? '已處理' : '不受理'}`;
+  document.getElementById('dpReply').value = '';
+  document.getElementById('dpModal').classList.remove('hidden');
+}
+
+/* ── 打卡 ── */
+let pcId = null;
+function editPunch(id, time) {
+  pcId = id;
+  document.getElementById('pcTitle').textContent = '修改打卡時間';
+  document.getElementById('pcTime').value = time;
+  document.getElementById('pcMsg').classList.add('hidden');
+  document.getElementById('pcModal').classList.remove('hidden');
+}
+function savePunch() {
+  const t = document.getElementById('pcTime').value;
+  if (!t) return;
+  if (pcId === null) {                       // 補登：走表單，後端會重新計算
+    document.getElementById('addTime').value = t;
+    document.getElementById('addForm').submit();
+    return;
+  }
+  fetch(EDIT_URL.replace('/0/', `/${pcId}/`), {
+    method: 'POST',
+    headers: { 'X-CSRFToken': CSRF, 'Content-Type': 'application/x-www-form-urlencoded' },
+    body: new URLSearchParams({ time: t }),
+  }).then(r => r.json()).then(d => {
+    if (d.ok) { location.reload(); return; }
+    const m = document.getElementById('pcMsg');
+    m.textContent = d.error || '儲存失敗';
+    m.classList.remove('hidden');
+  }).catch(() => {
+    const m = document.getElementById('pcMsg');
+    m.textContent = '連線失敗，請再試一次';
+    m.classList.remove('hidden');
+  });
+}
+function addPunch(empPk, dateStr, type, label) {
+  pcId = null;
+  document.getElementById('addEmp').value = empPk;
+  document.getElementById('addDate').value = dateStr;
+  document.getElementById('addType').value = type;
+  document.getElementById('pcTitle').textContent = `補登 ${dateStr}　${label}`;
+  document.getElementById('pcTime').value = '';
+  document.getElementById('pcMsg').classList.add('hidden');
+  document.getElementById('pcModal').classList.remove('hidden');
+}
+</script>
+
+{% endblock %}
