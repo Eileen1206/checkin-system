@@ -223,6 +223,13 @@
                 <span style="margin-left:auto;background:#ef4444;color:#fff;font-size:10px;font-weight:700;border-radius:999px;padding:1px 6px;min-width:18px;text-align:center;">{{ pending_counts.leave_requests }}</span>
                 {% endif %}
             </a>
+            <a href="{% url 'dashboard:overtime_review' %}"
+               class="nav-item {% if request.resolver_match.url_name == 'overtime_review' %}active{% endif %}">
+                <i class="fa-solid fa-business-time"></i> 加班審核
+                {% if pending_counts.overtime_requests or pending_counts.disputes %}
+                <span style="margin-left:auto;background:#ef4444;color:#fff;font-size:10px;font-weight:700;border-radius:999px;padding:1px 6px;min-width:18px;text-align:center;">{{ pending_counts.overtime_requests|add:pending_counts.disputes }}</span>
+                {% endif %}
+            </a>
             <a href="{% url 'dashboard:salary' %}"
                class="nav-item {% if request.resolver_match.url_name == 'salary' %}active{% endif %}">
                 <i class="fa-solid fa-coins"></i> 薪資計算

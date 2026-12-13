@@ -195,14 +195,17 @@ def month_view(emp, year, month, today=None):
 
 # ───────────────────── 核准／拒絕（唯一入口） ─────────────────────
 
-def decide(req, approved, actor=None, allow_change=False):
+def decide(req, approved, actor=None, allow_change=False, minutes=None):
     """處理一筆加班申請。回傳 (成功與否, 給人看的訊息)。
 
-    LINE、待處理事項、薪資明細三個地方都走這裡 —— 之前各自實作，結果是
+    LINE、待處理事項、薪資明細、加班審核頁都走這裡 —— 之前各自實作，結果是
     有的擋、有的覆蓋、有的什麼都不做也不說，老闆根本不知道按下去發生什麼。
 
     allow_change：已經決定過的能不能改判。有確認對話框的後台給 True；
     LINE 卡片給 False —— 翻到舊卡片誤觸就改掉金額太危險。
+
+    minutes：核准時可以改小（例如他留到 20:30 但只認到 20:00）。
+    上限是系統偵測到的時數 —— 核准不能無中生有，往上加要先補正打卡。
     """
     from django.utils import timezone as tz
     from ..models import AuditLog, OvertimeRequest
@@ -210,6 +213,7 @@ def decide(req, approved, actor=None, allow_change=False):
     want = (OvertimeRequest.STATUS_APPROVED if approved
             else OvertimeRequest.STATUS_DENIED)
     was = req.status
+    was_minutes = req.minutes
     name = req.employee.user.get_full_name() or req.employee.user.username
 
     # 已鎖定的月份改了也不會影響已發的金額，存下去只會讓人以為改好了
@@ -217,20 +221,33 @@ def decide(req, approved, actor=None, allow_change=False):
         return False, (f'{req.date} 屬於已結算鎖定的月份，金額是凍結的。'
                        f'請先到薪資頁解鎖，改完再重新結算。')
 
-    if was == want:
+    new_minutes = was_minutes
+    if approved and minutes is not None:
+        if minutes <= 0:
+            return False, '核准時數要大於 0。整天不計的話請按「不計」。'
+        if minutes > req.detected_minutes:
+            return False, (f'核准時數不能超過系統偵測到的 '
+                           f'{payroll.fmt_hm(req.detected_minutes)}。'
+                           f'時數不對的話請先補正打卡。')
+        new_minutes = minutes
+
+    changed_minutes = approved and new_minutes != was_minutes
+    if was == want and not changed_minutes:
         verb = '核准' if approved else '不計'
         return False, f'{name} {req.date} 的加班已經是「{verb}」了，沒有變動。'
 
     if was != OvertimeRequest.STATUS_PENDING and not allow_change:
         return False, (f'{name} {req.date} 的加班已經處理過了'
                        f'（目前：{req.get_status_display()}）。'
-                       f'要改判請到薪資明細操作。')
+                       f'要改判請到加班審核頁操作。')
 
     req.status = want
+    req.minutes = new_minutes
     req.revision += 1
     req.processed_at = tz.now()
     req.processed_by = actor
-    req.save(update_fields=['status', 'revision', 'processed_at', 'processed_by'])
+    req.save(update_fields=['status', 'minutes', 'revision',
+                            'processed_at', 'processed_by'])
 
     # 錢的決定一定要留痕：誰、何時、從什麼改成什麼
     AuditLog.objects.create(
@@ -241,7 +258,8 @@ def decide(req, approved, actor=None, allow_change=False):
         changes={
             'employee': req.employee.employee_id,
             'date': str(req.date),
-            'minutes': req.minutes,
+            'minutes': ({'from': was_minutes, 'to': req.minutes}
+                        if changed_minutes else req.minutes),
             'status': {'from': was, 'to': want},
             'revision': req.revision,
         },
@@ -250,11 +268,16 @@ def decide(req, approved, actor=None, allow_change=False):
     from .. import line_overtime
     line_overtime.notify_employee(req, approved)
 
+    cut = ''
+    if changed_minutes and new_minutes < req.detected_minutes:
+        cut = f'（偵測 {payroll.fmt_hm(req.detected_minutes)}，' \
+              f'核准 {payroll.fmt_hm(new_minutes)}）'
+
     verb = '已核准' if approved else '已標記不計'
     if was == OvertimeRequest.STATUS_PENDING:
         extra = '，加成會算進加班費' if approved else '，時數仍照 ×1 計入底薪'
-        return True, f'{name} {req.date} 的加班{verb}{extra}'
+        return True, f'{name} {req.date} 的加班{verb}{cut}{extra}'
 
     old_label = dict(OvertimeRequest.STATUS_CHOICES).get(was, was)
     return True, (f'{name} {req.date} 的加班已改判：{old_label} → '
-                  f'{req.get_status_display()}，金額已重算')
+                  f'{req.get_status_display()}{cut}，金額已重算')
