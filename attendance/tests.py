@@ -3885,6 +3885,127 @@ class DayTypePayDifferenceTest(TestCase):
 
 
 
+class OvertimeFilingReminderTest(TestCase):
+    """截止前一天提醒員工還有加班沒申請
+
+    申請有期限、審核沒有 —— 會吃虧的只有忘記申請的員工，而且他不會知道。
+    所以這支排程是在補那個資訊落差，時間點與對象都要準。
+    """
+
+    def setUp(self):
+        from datetime import time as _time
+        cache.clear()
+        self.emp = Employee.objects.create(
+            user=User.objects.create_user(username='rm1', first_name='明', last_name='陳'),
+            employee_id='RM1', department='外送',
+            employment_type='hourly', hourly_rate=200,
+            work_start_time=_time(9, 0), work_end_time=_time(18, 0),
+            work_days='0,1,2,3,4', line_user_id='Urm1', remind_enabled=True)
+        # 2026/11 有三天加班，期限是 12/5
+        self.days = [date(2026, 11, 3), date(2026, 11, 10), date(2026, 11, 17)]
+        for d in self.days:
+            for kind, hm in (('clock_in', (9, 0)), ('break_start', (12, 0)),
+                             ('break_end', (13, 0)), ('clock_out', (20, 0))):
+                AttendanceRecord.objects.create(
+                    employee=self.emp, record_type=kind,
+                    timestamp=timezone.make_aware(
+                        datetime(d.year, d.month, d.day, *hm)),
+                    latitude=0, longitude=0, is_valid=True, distance_meters=0)
+
+    def _run(self, when, *args):
+        """把「現在」撥到指定時刻再跑，否則測試會隨今天幾號而飄。
+
+        只攔沒帶參數的 localtime()（＝「現在幾點」）；帶著 timestamp 呼叫的
+        要原樣放行，那是把打卡換算成當地日期用的，換掉的話工時全錯。
+        """
+        from io import StringIO
+        from django.core.management import call_command
+        real = timezone.localtime
+        out = StringIO()
+        with patch('django.utils.timezone.localtime',
+                   side_effect=lambda *a, **k: when if not a else real(*a, **k)):
+            with patch('attendance.utils.line_push.push') as pushed:
+                call_command('remind_overtime_filing', *args, stdout=out, stderr=out)
+        return out.getvalue(), pushed
+
+    def _at(self, y, m, d, h=10):
+        return timezone.make_aware(datetime(y, m, d, h, 0))
+
+    # --- 時間點 ---
+
+    def test_fires_on_the_day_before_the_deadline(self):
+        out, pushed = self._run(self._at(2026, 12, 4))
+        self.assertEqual(pushed.call_count, 1)
+        self.assertIn('通知 1 位', out)
+
+    def test_silent_on_any_other_day(self):
+        for when in (self._at(2026, 12, 3), self._at(2026, 12, 5),
+                     self._at(2026, 12, 13)):
+            _out, pushed = self._run(when)
+            self.assertEqual(pushed.call_count, 0, when)
+
+    def test_too_early_in_the_morning_waits(self):
+        _out, pushed = self._run(self._at(2026, 12, 4, h=6))
+        self.assertEqual(pushed.call_count, 0)
+
+    def test_only_once_a_month_even_if_the_cron_runs_every_five_minutes(self):
+        self._run(self._at(2026, 12, 4))
+        _out, again = self._run(self._at(2026, 12, 4, h=11))
+        self.assertEqual(again.call_count, 0)
+
+    # --- 對象與內容 ---
+
+    def test_the_message_says_what_is_at_stake(self):
+        _out, pushed = self._run(self._at(2026, 12, 4))
+        msg = str(pushed.call_args)
+        self.assertIn('12/5 截止', msg)
+        self.assertIn('3 天沒申請', msg)
+        # 過期不是不給錢，訊息一定要講清楚
+        self.assertIn('×1 計薪', msg)
+
+    def test_days_already_filed_are_not_counted(self):
+        from attendance.models import OvertimeRequest
+        OvertimeRequest.objects.create(
+            employee=self.emp, date=self.days[0], day_class='平日',
+            detected_minutes=120, minutes=120, source='line')
+        _out, pushed = self._run(self._at(2026, 12, 4))
+        self.assertIn('2 天沒申請', str(pushed.call_args))
+
+    def test_nobody_is_pinged_when_there_is_nothing_to_file(self):
+        AttendanceRecord.objects.all().delete()
+        _out, pushed = self._run(self._at(2026, 12, 4))
+        self.assertEqual(pushed.call_count, 0)
+
+    def test_employees_who_turned_push_off_are_skipped(self):
+        self.emp.remind_enabled = False
+        self.emp.save(update_fields=['remind_enabled'])
+        _out, pushed = self._run(self._at(2026, 12, 4))
+        self.assertEqual(pushed.call_count, 0)
+
+    def test_dry_run_sends_nothing(self):
+        out, pushed = self._run(self._at(2026, 12, 4), '--dry-run')
+        self.assertEqual(pushed.call_count, 0)
+        self.assertIn('RM1', out)
+        self.assertIn('3 天未申請', out)
+
+    def test_force_ignores_the_calendar(self):
+        _out, pushed = self._run(self._at(2026, 12, 2), '--force')
+        self.assertEqual(pushed.call_count, 1)
+
+    @override_settings(LIFF_OVERTIME_ID='liff-rm')
+    def test_with_the_web_page_set_up_the_card_carries_a_button(self):
+        _out, pushed = self._run(self._at(2026, 12, 4))
+        self.assertIn('liff.line.me/liff-rm', str(pushed.call_args))
+
+    @override_settings(LIFF_OVERTIME_ID='')
+    def test_without_the_web_page_it_falls_back_to_plain_text(self):
+        """按不了的卡片不如一句話"""
+        _out, pushed = self._run(self._at(2026, 12, 4))
+        msg = str(pushed.call_args)
+        self.assertIn('聯絡管理員', msg)
+        self.assertNotIn('uri', msg)
+
+
 class OvertimeReviewPageTest(TestCase):
     """加班審核頁：一頁處理完一個月的加班與工時異議"""
 
