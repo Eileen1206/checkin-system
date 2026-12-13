@@ -46,7 +46,6 @@
         <label class="block text-sm font-medium text-gray-700 mb-1">到職日</label>
         <input type="date" name="hire_date" value="{{ emp.hire_date|date:'Y-m-d' }}"
           class="w-full px-3 py-2 border border-gray-200 rounded-xl text-sm focus:outline-none focus:ring-2 focus:ring-gray-300">
-        <p class="text-xs text-gray-400 mt-0.5">用於週年制特休/年資</p>
       </div>
       <div>
         <label class="block text-sm font-medium text-gray-700 mb-1">薪資類型</label>
@@ -69,7 +68,7 @@
         <label class="block text-sm font-medium text-gray-700 mb-1">職務津貼（每月固定）</label>
         <input type="number" name="job_allowance" value="{{ emp.job_allowance|floatformat:'-2' }}" min="0" step="1"
           class="w-full px-3 py-2 border border-gray-200 rounded-xl text-sm focus:outline-none focus:ring-2 focus:ring-gray-300">
-        <p class="text-xs text-gray-400 mt-1">每個月自動加進薪資，不用逐月補登。臨時性的加給仍走薪資頁的「＋ 加給」</p>
+        <p class="text-xs text-gray-400 mt-1">臨時性的加給走薪資頁的「＋ 加給」</p>
       </div>
       <div>
         <label class="block text-sm font-medium text-gray-700 mb-1">上班時間</label>

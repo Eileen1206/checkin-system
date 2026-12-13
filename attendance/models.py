@@ -391,8 +391,8 @@ class OvertimeRequest(models.Model):
 class OvertimeFilingWindow(models.Model):
     """補申請窗口：人資開放某個月份讓員工補登漏掉的加班申請。
 
-    平常員工只能申請最近幾天的加班（OVERTIME_SELF_FILING_DAYS），
-    窗口開啟後該月任一天都能補。
+    某個月的加班，平常只能申請到次月 5 號（OVERTIME_FILING_DEADLINE_DAY）；
+    過了期限就得開窗，開啟後該月任一天都能補。
     """
     year = models.IntegerField('年')
     month = models.IntegerField('月')

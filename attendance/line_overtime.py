@@ -99,6 +99,57 @@ def handle_postback(employee, line_user_id, action, params, postback_params):
     return None
 
 
+def remind_filing(emp, year, month, days, due):
+    """期限前提醒員工還有哪幾天沒申請。
+
+    days 是 utils.overtime.month_view() 回傳的那種 dict，已經過濾成
+    「現在還能申請」的那些。回傳有沒有送出。
+    """
+    if not emp.line_user_id or not days:
+        return False
+
+    total = sum(x['minutes'] for x in days)
+    body = [
+        line_ui.text(f'{month} 月的加班申請，{due.month}/{due.day} 截止',
+                     size='md', weight='bold'),
+        line_ui.text(f'你還有 {len(days)} 天沒申請，合計 {payroll.fmt_hm(total)}',
+                     size='sm'),
+        {'type': 'separator', 'margin': 'md'},
+    ]
+    for x in days[:8]:
+        body.append(line_ui.text(
+            f"{month}/{x['day']}（{x['weekday']}）　{x['cls']}　{x['hm']}", size='sm'))
+    if len(days) > 8:
+        body.append(line_ui.text(f'⋯ 另外 {len(days) - 8} 天',
+                                 size='xs', color=line_ui.COLOR_MUTED))
+    body += [
+        {'type': 'separator', 'margin': 'md'},
+        # 這句一定要寫：過期不是不給錢，是少了加成。不講清楚會以為被吃掉
+        line_ui.text('過期後時數仍照 ×1 計薪，只是沒有加成倍率。',
+                     size='xs', color=line_ui.COLOR_MUTED),
+    ]
+
+    url = _liff_url()
+    if url:
+        msgs = [line_ui.flex(
+            f'{month} 月加班申請 {due.month}/{due.day} 截止',
+            line_ui.bubble('加班申請', COLOR, body,
+                           [line_ui.uri_button('📋 現在去申請', url, COLOR)]))]
+    else:
+        # 沒有網頁可以開，就不要送一張按不了的卡片
+        msgs = '\n'.join([
+            f'⏰ {month} 月的加班申請，{due.month}/{due.day} 截止',
+            f'你還有 {len(days)} 天沒申請，合計 {payroll.fmt_hm(total)}。',
+            '過期後時數仍照 ×1 計薪，只是沒有加成倍率。',
+            '申請網頁還沒設定好，請聯絡管理員。',
+        ])
+    # 一個月只提醒一次，排程每五分鐘跑一次也不會洗版
+    return line_push.push_once(
+        emp.line_user_id, msgs,
+        dedupe_key=f'ot_remind_{emp.pk}_{year}_{month:02d}',
+        ttl=7 * 24 * 3600)
+
+
 def notify_manager(req):
     """推播給老闆，附同意／拒絕按鈕。同一筆只會送一次。"""
     manager_id = getattr(settings, 'MANAGER_LINE_USER_ID', '')

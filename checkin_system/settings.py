@@ -169,8 +169,9 @@ ADMIN_SESSION_IDLE_SECONDS = env.int('ADMIN_SESSION_IDLE_SECONDS', default=1800)
 SESSION_SAVE_EVERY_REQUEST = True          # 每次請求都更新效期，才是「閒置」而非「固定時效」
 SESSION_COOKIE_AGE = ADMIN_SESSION_IDLE_SECONDS   # 瀏覽器端的保險
 
-# 加班申請：平常可以回頭申請幾天（更早的要人資開放補申請窗口）
-OVERTIME_SELF_FILING_DAYS = env.int('OVERTIME_SELF_FILING_DAYS', default=1)
+# 加班申請期限：某個月的加班，可以申請到「次月幾號」為止（含當天）。
+# 預設 5 —— 10 號發薪，留五天給審核與結算。過期的要老闆開補申請窗口。
+OVERTIME_FILING_DEADLINE_DAY = env.int('OVERTIME_FILING_DEADLINE_DAY', default=5)
 # 超過這個分鐘數才能申請加成（不含等於，所以 30 分整不算）。
 # 門檻以下的時數仍照 ×1 計入底薪 —— 有加班事實就有給付義務，
 # 門檻只決定「值不值得走申請與審核流程」，不是不給錢。
