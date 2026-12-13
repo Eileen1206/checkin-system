@@ -6,7 +6,7 @@
 
 <div class="flex items-center justify-between mb-6 flex-wrap gap-3">
   <div>
-    <h1 class="text-2xl font-bold text-gray-800">{{ emp.user.get_full_name|default:emp.user.username }}　薪資明細</h1>
+    <h1 class="text-2xl font-bold text-gray-800">{{ emp.user.get_full_name|default:emp.user.username }}</h1>
     <p class="text-sm text-gray-400 mt-1">工號 {{ emp.employee_id }}　·　{{ year }} 年 {{ month }} 月　·　{% if is_monthly %}月薪制{% else %}時薪制{% endif %}</p>
   </div>
   <div class="flex items-center gap-2">

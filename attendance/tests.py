@@ -2727,7 +2727,10 @@ class OvertimeRequestPayrollTest(TestCase):
 
 
 class OvertimeFilingWindowTest(TestCase):
-    """可申請範圍：平常只能補最近幾天，人資開窗才能補整個月"""
+    """可申請範圍：當月的加班可以申請到次月 5 號，過期要老闆開窗
+
+    期限綁在發薪流程上 —— 10 號發薪，5 號截止，中間留給審核與結算。
+    """
 
     def setUp(self):
         from datetime import time as _time
@@ -2749,24 +2752,43 @@ class OvertimeFilingWindowTest(TestCase):
         return overtime.can_file(self.emp, self.today - timedelta(days=days_ago),
                                  self.today)
 
-    def test_today_and_yesterday_are_filable(self):
-        self.assertTrue(self._can(0)[0])
-        self.assertTrue(self._can(1)[0])
+    def _on(self, year, month, day):
+        """把某一天拿去問，today 由測試自己指定，不看真實日期。"""
+        from attendance.utils import overtime
+        return overtime.can_file(self.emp, date(year, month, day),
+                                 date(*self._today))
 
-    def test_three_days_ago_is_not(self):
-        ok, reason = self._can(3)
+    def test_the_whole_month_is_filable_until_the_5th_of_the_next_one(self):
+        self._today = (2026, 12, 5)                 # 截止當天
+        self.assertTrue(self._on(2026, 11, 1)[0])   # 11 月的第一天也還來得及
+        self.assertTrue(self._on(2026, 11, 30)[0])
+
+    def test_the_6th_is_too_late_for_last_month(self):
+        self._today = (2026, 12, 6)
+        ok, reason = self._on(2026, 11, 30)
         self.assertFalse(ok)
-        self.assertIn('補申請尚未開放', reason)
+        self.assertIn('12/5 截止', reason)           # 講得出哪一天截止
 
-    def test_open_window_allows_the_whole_month(self):
-        d = self.today - timedelta(days=3)
-        self.Window.objects.create(year=d.year, month=d.month, is_open=True)
-        self.assertTrue(self._can(3)[0])
+    def test_this_month_is_always_still_open(self):
+        self._today = (2026, 12, 28)                # 月底
+        self.assertTrue(self._on(2026, 12, 1)[0])   # 月初那天照樣可以申請
+
+    def test_december_rolls_over_to_january(self):
+        self._today = (2027, 1, 5)
+        self.assertTrue(self._on(2026, 12, 31)[0])
+        self._today = (2027, 1, 6)
+        self.assertFalse(self._on(2026, 12, 31)[0])
+
+    def test_open_window_allows_a_month_past_its_deadline(self):
+        self._today = (2026, 12, 20)
+        self.assertFalse(self._on(2026, 11, 10)[0])
+        self.Window.objects.create(year=2026, month=11, is_open=True)
+        self.assertTrue(self._on(2026, 11, 10)[0])
 
     def test_closed_window_does_not_allow(self):
-        d = self.today - timedelta(days=3)
-        self.Window.objects.create(year=d.year, month=d.month, is_open=False)
-        self.assertFalse(self._can(3)[0])
+        self._today = (2026, 12, 20)
+        self.Window.objects.create(year=2026, month=11, is_open=False)
+        self.assertFalse(self._on(2026, 11, 10)[0])
 
     def test_future_date_is_rejected(self):
         from attendance.utils import overtime
@@ -2799,7 +2821,7 @@ class OvertimeFilingWindowTest(TestCase):
                 timestamp=timezone.make_aware(datetime(d.year, d.month, d.day, *hm)),
                 latitude=0, longitude=0, is_valid=True, distance_meters=0)
 
-    @override_settings(OVERTIME_SELF_FILING_DAYS=7)
+    
     def test_filable_days_lists_overtime_days_only(self):
         from attendance.utils import overtime
         d = self._recent_weekday()
@@ -2810,7 +2832,7 @@ class OvertimeFilingWindowTest(TestCase):
         self.assertEqual(days[0]['cls'], '平日')
         self.assertEqual(days[0]['minutes'], 120)       # 10 小時 → 超時 2 小時
 
-    @override_settings(OVERTIME_SELF_FILING_DAYS=7)
+    
     def test_already_filed_day_is_excluded(self):
         from attendance.utils import overtime
         d = self._recent_weekday()
@@ -2866,7 +2888,7 @@ class LineOvertimeEntryTest(TestCase):
 
     # --- 入口卡片 ---
 
-    @override_settings(OVERTIME_SELF_FILING_DAYS=7)
+    
     def test_entry_card_opens_the_web_page(self):
         from attendance import line_overtime
         self._punch()
@@ -2876,7 +2898,7 @@ class LineOvertimeEntryTest(TestCase):
         self.assertNotIn('ot_pick', card)
         self.assertNotIn('ot_submit', card)
 
-    @override_settings(OVERTIME_SELF_FILING_DAYS=7)
+    
     def test_entry_card_says_how_much_is_waiting(self):
         """點開網頁前就知道有沒有事情要做"""
         from attendance import line_overtime
@@ -2885,14 +2907,14 @@ class LineOvertimeEntryTest(TestCase):
         self.assertIn('1 天', card)
         self.assertIn('2小時', card)
 
-    @override_settings(OVERTIME_SELF_FILING_DAYS=7)
+    
     def test_no_overtime_days_still_offers_the_web_page(self):
         from attendance import line_overtime
         card = self._card(line_overtime.start(self.emp, self.uid))
         self.assertIn('沒有加班紀錄', card)
         self.assertIn('liff.line.me', card)   # 整月狀態還是看得到
 
-    @override_settings(OVERTIME_SELF_FILING_DAYS=7, LIFF_OVERTIME_ID='')
+    @override_settings(LIFF_OVERTIME_ID='')
     def test_without_liff_id_it_says_so_instead_of_a_dead_button(self):
         from attendance import line_overtime
         self._punch()
@@ -2901,7 +2923,7 @@ class LineOvertimeEntryTest(TestCase):
 
     # --- 舊卡片的按鈕 ---
 
-    @override_settings(OVERTIME_SELF_FILING_DAYS=7)
+    
     def test_old_buttons_cannot_create_a_request_any_more(self):
         """聊天室往上滑按得到舊卡片 —— 不能靜靜沒反應，更不能真的送出"""
         from attendance import line_ui
@@ -2913,7 +2935,7 @@ class LineOvertimeEntryTest(TestCase):
         self.assertFalse(self.OvertimeRequest.objects.exists())
         self.assertIsNone(line_ui.get_draft('ot', self.uid))
 
-    @override_settings(OVERTIME_SELF_FILING_DAYS=7)
+    
     def test_old_day_button_points_at_the_web_page(self):
         self._punch()
         msgs = self._pb('ot_pick', {'date': str(self.d)})
@@ -2934,7 +2956,7 @@ class LineOvertimeEntryTest(TestCase):
 
     # --- 文字入口 ---
 
-    @override_settings(OVERTIME_SELF_FILING_DAYS=7)
+    
     def test_text_entry(self):
         from attendance.views import _process_message
         self._punch()
@@ -3288,7 +3310,7 @@ class LiffOvertimeTest(TestCase):
         self.assertIn(d1.isoformat(), dates)
         self.assertNotIn(d2.isoformat(), dates)
 
-    @override_settings(OVERTIME_SELF_FILING_DAYS=7)
+    
     def test_each_day_carries_status_and_whether_it_can_be_filed(self):
         d = self._weekday_back(1)
         self._punch(d, 20)
@@ -3323,8 +3345,7 @@ class LiffOvertimeTest(TestCase):
         d1, d2 = self._weekday_back(1), self._weekday_back(2)
         for d in (d1, d2):
             self._punch(d, 20)
-        with override_settings(OVERTIME_SELF_FILING_DAYS=7):
-            r = self._submit([d1.isoformat(), d2.isoformat()])
+        r = self._submit([d1.isoformat(), d2.isoformat()])
         self.assertTrue(r['ok'])
         self.assertEqual(len(r['created']), 2)
         self.assertEqual(self.OvertimeRequest.objects.count(), 2)
@@ -3332,7 +3353,7 @@ class LiffOvertimeTest(TestCase):
             set(self.OvertimeRequest.objects.values_list('source', flat=True)),
             {'line'})
 
-    @override_settings(OVERTIME_SELF_FILING_DAYS=7)
+    
     def test_minutes_come_from_the_punches_not_the_browser(self):
         d = self._weekday_back(1)
         self._punch(d, 20)                       # 打卡算出來是 2 小時
@@ -3348,7 +3369,7 @@ class LiffOvertimeTest(TestCase):
         self.assertIn('補申請', r['rejected'][0]['reason'])
         self.assertEqual(self.OvertimeRequest.objects.count(), 0)
 
-    @override_settings(OVERTIME_SELF_FILING_DAYS=7)
+    
     def test_days_without_overtime_are_rejected(self):
         d = self._weekday_back(1)
         self._punch(d, 18)                       # 扣午休剛好 8 小時
@@ -3356,7 +3377,7 @@ class LiffOvertimeTest(TestCase):
         self.assertEqual(r['created'], [])
         self.assertIn('沒有加班時數', r['rejected'][0]['reason'])
 
-    @override_settings(OVERTIME_SELF_FILING_DAYS=7)
+    
     def test_resubmitting_the_same_day_is_rejected(self):
         d = self._weekday_back(1)
         self._punch(d, 20)
@@ -3369,7 +3390,7 @@ class LiffOvertimeTest(TestCase):
     def test_empty_selection_is_rejected(self):
         self.assertFalse(self._submit([])['ok'])
 
-    @override_settings(OVERTIME_SELF_FILING_DAYS=7)
+    
     def test_submit_from_unknown_line_user_creates_nothing(self):
         d = self._weekday_back(1)
         self._punch(d, 20)
@@ -3651,8 +3672,7 @@ class OvertimeFilingThresholdTest(TestCase):
         self._work(d31, 18, 31)
         d30 = self._weekday_back(2)
         self._work(d30, 18, 30)
-        with override_settings(OVERTIME_SELF_FILING_DAYS=7):
-            offered = {x['date'] for x in overtime.filable_days(self.emp)}
+        offered = {x['date'] for x in overtime.filable_days(self.emp)}
         self.assertIn(d31, offered)
         self.assertNotIn(d30, offered)
 
@@ -3661,8 +3681,7 @@ class OvertimeFilingThresholdTest(TestCase):
         from attendance.utils import overtime
         d = self._weekday_back(1)
         self._work(d, 18, 20)
-        with override_settings(OVERTIME_SELF_FILING_DAYS=7):
-            self.assertIn(d, {x['date'] for x in overtime.filable_days(self.emp)})
+        self.assertIn(d, {x['date'] for x in overtime.filable_days(self.emp)})
 
     # --- 錢不能少給（最關鍵）---
 
@@ -3715,7 +3734,7 @@ class OvertimeFilingThresholdTest(TestCase):
 
     # --- 送出端 ---
 
-    @override_settings(OVERTIME_SELF_FILING_DAYS=7)
+    
     def test_liff_submit_is_blocked_with_a_reason(self):
         d = self._weekday_back(1)
         self._work(d, 18, 20)
@@ -3730,7 +3749,7 @@ class OvertimeFilingThresholdTest(TestCase):
         self.assertIn('仍會照常計薪', reason)
         self.assertEqual(self.OvertimeRequest.objects.count(), 0)
 
-    @override_settings(OVERTIME_SELF_FILING_DAYS=7, LIFF_OVERTIME_ID='liff-thr')
+    @override_settings(LIFF_OVERTIME_ID='liff-thr')
     def test_line_cannot_submit_at_all_any_more(self):
         """申請搬到網頁後，LINE 這條路不該還能建立申請（含繞過門檻）"""
         from attendance import line_overtime, line_ui
@@ -3744,7 +3763,7 @@ class OvertimeFilingThresholdTest(TestCase):
 
     # --- 員工看得到原因 ---
 
-    @override_settings(OVERTIME_SELF_FILING_DAYS=7)
+    
     def test_month_view_still_lists_it_with_the_reason(self):
         from attendance.utils import overtime
         d = self._weekday_back(1)                  # 要在期限內，否則先擋在期限那關
@@ -3755,15 +3774,14 @@ class OvertimeFilingThresholdTest(TestCase):
         self.assertIn('未滿 30 分鐘', row['reason'])
         self.assertIn('照常計薪', row['reason'])       # 別讓員工以為被吃掉
 
-    @override_settings(OVERTIME_SELF_FILING_DAYS=0)
     def test_expiry_reason_wins_over_the_threshold_one(self):
         """過期又未達門檻時，先講過期 —— 那是員工比較需要知道的。"""
         from attendance.utils import overtime
-        d = self._weekday_back(2)
+        d = self._weekday_back(45)          # 兩個月前，次月 5 號早就過了
         self._work(d, 18, 20)
         row = [x for x in overtime.month_view(self.emp, d.year, d.month)['days']
                if x['date'] == d.isoformat()][0]
-        self.assertIn('申請期限', row['reason'])
+        self.assertIn('截止', row['reason'])
 
     def test_no_days_reason_explains_the_threshold(self):
         from attendance.utils import overtime

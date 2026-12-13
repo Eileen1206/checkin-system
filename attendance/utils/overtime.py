@@ -1,9 +1,10 @@
 """加班申請的可申請範圍判定。
 
-平常員工只能申請最近幾天的加班（做完就申請）；人資開放某個月份的
-補申請窗口後，該月任一天都能補。已結算鎖定的月份擋掉。
+期限綁在發薪流程上：某個月的加班，可以申請到次月 5 號為止（含當天），
+因為 10 號發薪，中間要留時間審核與結算。過期的要老闆開該月的補申請
+窗口。已結算鎖定的月份一律擋掉。
 """
-from datetime import timedelta
+from datetime import date, timedelta
 
 from django.conf import settings
 from django.utils import timezone
@@ -12,9 +13,15 @@ from ..models import OvertimeFilingWindow, OvertimeRequest, PayrollRecord
 from . import payroll
 
 
-def self_filing_days():
-    """平常可以回頭申請幾天（0 = 只能當天）。"""
-    return getattr(settings, 'OVERTIME_SELF_FILING_DAYS', 1)
+def deadline_day():
+    """次月幾號截止（含當天）。"""
+    return getattr(settings, 'OVERTIME_FILING_DEADLINE_DAY', 5)
+
+
+def filing_deadline(d):
+    """d 所屬月份的加班，最晚可以申請到哪一天（含當天）。"""
+    year, month = (d.year + 1, 1) if d.month == 12 else (d.year, d.month + 1)
+    return date(year, month, deadline_day())
 
 
 def window_is_open(year, month):
@@ -39,18 +46,23 @@ def can_file(emp, d, today=None):
         return False, '還沒到的日子不能先申請。'
     if is_locked(emp, d.year, d.month):
         return False, f'{d.year}/{d.month:02d} 的薪資已結算鎖定，請先請老闆解鎖。'
-    if d >= today - timedelta(days=self_filing_days()):
+    if today <= filing_deadline(d):
         return True, ''
     if window_is_open(d.year, d.month):
         return True, ''
-    return False, f'已超過申請期限，{d.year}/{d.month:02d} 的補申請尚未開放。'
+    due = filing_deadline(d)
+    return False, (f'{d.year}/{d.month:02d} 的加班申請已於 '
+                   f'{due.month}/{due.day} 截止，要補申請請跟老闆說。')
 
 
-def filable_days(emp, today=None, limit=10):
+def filable_days(emp, today=None, limit=40):
     """列出員工現在可以申請的日子。
 
     條件：有加班事實、還沒申請過、在可申請範圍內。
     回傳 [{'date', 'cls', 'minutes', 'hm'}]，由近而遠。
+
+    limit 要放得夠大 —— 期限是次月 5 號，月初時整個上個月都還能申請，
+    一個月可能有二三十天有加班，截斷的話卡片上的天數就是錯的。
     """
     today = today or timezone.localdate()
     已申請 = set(OvertimeRequest.objects.filter(
@@ -78,19 +90,28 @@ def filable_days(emp, today=None, limit=10):
 
 
 def no_days_reason(emp, today=None):
-    """沒有可申請的日子時，告訴員工為什麼。"""
+    """沒有可申請的日子時，告訴員工為什麼。
+
+    看的範圍要跟期限一致 —— 月初時上個月整個都還能申請，只看最近
+    一週會講出「最近沒有加班紀錄」這種跟畫面對不起來的話。
+    """
     today = today or timezone.localdate()
+    first_this = today.replace(day=1)
+    # 還沒過截止日的話，上個月整個月也還在期限內
+    earliest = ((first_this - timedelta(days=1)).replace(day=1)
+                if today.day <= deadline_day() else first_this)
+    span = (today - earliest).days + 1
     recent = [payroll.overtime_minutes(emp, today - timedelta(days=b))[1]
-              for b in range(0, 8)]
+              for b in range(0, span)]
     if not any(recent):
-        return '最近沒有加班紀錄。'
+        return '這段期間沒有加班紀錄。'
     if not any(payroll.worth_filing(m) for m in recent):
-        return (f'最近的超時都未滿 {payroll.filing_threshold_minutes()} 分鐘，'
+        return (f'超時都未滿 {payroll.filing_threshold_minutes()} 分鐘，'
                 f'不需要申請。\n這些時數仍會照常計薪，只是沒有加成。')
-    if not window_is_open(today.year, today.month):
-        return ('可申請的日子都申請過了。\n'
-                '更早的要等人資開放補申請。')
-    return '可申請的日子都申請過了。'
+    due = filing_deadline(today)
+    return (f'可申請的日子都申請過了。\n'
+            f'本月的加班可以申請到 {due.month}/{due.day}；'
+            f'更早的要請老闆開放補申請。')
 
 
 # ───────────────────── 整月一覽（LIFF 網頁用） ─────────────────────
