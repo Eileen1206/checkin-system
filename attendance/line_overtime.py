@@ -38,14 +38,11 @@ def _not_configured():
     return [TextMessage(text='加班申請網頁還沒設定好，請聯絡管理員。')]
 
 
-def _entry_card(lead, sub=None):
-    body = [line_ui.text(lead, size='md', weight='bold')]
-    if sub:
-        body.append(line_ui.text(sub, size='xs', color=line_ui.COLOR_MUTED))
-    body.append(line_ui.text('時數算錯也可以在網頁上提出異議。',
-                             size='xs', color=line_ui.COLOR_MUTED))
+def _entry_card(lead):
+    """卡片只講一件事：有幾天可以申請。細節留在網頁上。"""
     footer = [line_ui.uri_button('📋 開啟加班申請', _liff_url(), COLOR)]
-    return line_ui.flex('加班申請', line_ui.bubble('加班申請', COLOR, body, footer))
+    return line_ui.flex('加班申請', line_ui.bubble(
+        '加班申請', COLOR, [line_ui.text(lead, size='md', weight='bold')], footer))
 
 
 # ───────────────────── 進入點 ─────────────────────
@@ -65,10 +62,7 @@ def start(employee, line_user_id):
         return [_entry_card(overtime.no_days_reason(employee))]
 
     total = payroll.fmt_hm(sum(x['minutes'] for x in days))
-    return [_entry_card(
-        f'本月有 {len(days)} 天可以申請，合計 {total}',
-        '在網頁上一次勾選送出，不用一天一天點。',
-    )]
+    return [_entry_card(f'本月有 {len(days)} 天可以申請，合計 {total}')]
 
 
 def handle_postback(employee, line_user_id, action, params, postback_params):
@@ -110,23 +104,10 @@ def remind_filing(emp, year, month, days, due):
 
     total = sum(x['minutes'] for x in days)
     body = [
-        line_ui.text(f'{month} 月的加班申請，{due.month}/{due.day} 截止',
+        line_ui.text(f'{month} 月的加班還有 {len(days)} 天沒申請',
                      size='md', weight='bold'),
-        line_ui.text(f'你還有 {len(days)} 天沒申請，合計 {payroll.fmt_hm(total)}',
-                     size='sm'),
-        {'type': 'separator', 'margin': 'md'},
-    ]
-    for x in days[:8]:
-        body.append(line_ui.text(
-            f"{month}/{x['day']}（{x['weekday']}）　{x['cls']}　{x['hm']}", size='sm'))
-    if len(days) > 8:
-        body.append(line_ui.text(f'⋯ 另外 {len(days) - 8} 天',
-                                 size='xs', color=line_ui.COLOR_MUTED))
-    body += [
-        {'type': 'separator', 'margin': 'md'},
-        # 這句一定要寫：過期不是不給錢，是少了加成。不講清楚會以為被吃掉
-        line_ui.text('過期後時數仍照 ×1 計薪，只是沒有加成倍率。',
-                     size='xs', color=line_ui.COLOR_MUTED),
+        line_ui.text(f'{due.month}/{due.day} 截止・合計 {payroll.fmt_hm(total)}',
+                     size='sm', color=line_ui.COLOR_MUTED),
     ]
 
     url = _liff_url()
@@ -138,9 +119,8 @@ def remind_filing(emp, year, month, days, due):
     else:
         # 沒有網頁可以開，就不要送一張按不了的卡片
         msgs = '\n'.join([
-            f'⏰ {month} 月的加班申請，{due.month}/{due.day} 截止',
-            f'你還有 {len(days)} 天沒申請，合計 {payroll.fmt_hm(total)}。',
-            '過期後時數仍照 ×1 計薪，只是沒有加成倍率。',
+            f'⏰ {month} 月的加班還有 {len(days)} 天沒申請',
+            f'{due.month}/{due.day} 截止・合計 {payroll.fmt_hm(total)}',
             '申請網頁還沒設定好，請聯絡管理員。',
         ])
     # 一個月只提醒一次，排程每五分鐘跑一次也不會洗版

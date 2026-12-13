@@ -104,14 +104,11 @@ def no_days_reason(emp, today=None):
     recent = [payroll.overtime_minutes(emp, today - timedelta(days=b))[1]
               for b in range(0, span)]
     if not any(recent):
-        return '這段期間沒有加班紀錄。'
+        return '目前沒有可以申請的加班'
     if not any(payroll.worth_filing(m) for m in recent):
-        return (f'超時都未滿 {payroll.filing_threshold_minutes()} 分鐘，'
-                f'不需要申請。\n這些時數仍會照常計薪，只是沒有加成。')
+        return f'超時都未滿 {payroll.filing_threshold_minutes()} 分鐘，不用申請'
     due = filing_deadline(today)
-    return (f'可申請的日子都申請過了。\n'
-            f'本月的加班可以申請到 {due.month}/{due.day}；'
-            f'更早的要請老闆開放補申請。')
+    return f'都申請過了，本月可申請到 {due.month}/{due.day}'
 
 
 # ───────────────────── 整月一覽（LIFF 網頁用） ─────────────────────

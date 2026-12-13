@@ -2911,7 +2911,7 @@ class LineOvertimeEntryTest(TestCase):
     def test_no_overtime_days_still_offers_the_web_page(self):
         from attendance import line_overtime
         card = self._card(line_overtime.start(self.emp, self.uid))
-        self.assertIn('沒有加班紀錄', card)
+        self.assertIn('沒有可以申請的加班', card)
         self.assertIn('liff.line.me', card)   # 整月狀態還是看得到
 
     @override_settings(LIFF_OVERTIME_ID='')
@@ -3955,13 +3955,14 @@ class OvertimeFilingReminderTest(TestCase):
 
     # --- 對象與內容 ---
 
-    def test_the_message_says_what_is_at_stake(self):
+    def test_the_message_is_just_the_count_and_the_deadline(self):
+        """員工只需要知道「還有幾天、哪天截止」，細節留在網頁上"""
         _out, pushed = self._run(self._at(2026, 12, 4))
         msg = str(pushed.call_args)
-        self.assertIn('12/5 截止', msg)
         self.assertIn('3 天沒申請', msg)
-        # 過期不是不給錢，訊息一定要講清楚
-        self.assertIn('×1 計薪', msg)
+        self.assertIn('12/5 截止', msg)
+        self.assertNotIn('11/3', msg)          # 不逐日列出來
+        self.assertNotIn('倍率', msg)
 
     def test_days_already_filed_are_not_counted(self):
         from attendance.models import OvertimeRequest
