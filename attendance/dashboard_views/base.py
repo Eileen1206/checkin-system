@@ -213,6 +213,8 @@ def _settled_result(emp, settled, year, month):
         'half_break_days':    work['half_break_days'],
         'unapplied_overtime_days':    work['unapplied_overtime_days'],
         'unapplied_overtime_minutes': work['unapplied_overtime_minutes'],
+        'pending_overtime_days':      work['pending_overtime_days'],
+        'pending_overtime_minutes':   work['pending_overtime_minutes'],
         'settled': settled,
     }
 
@@ -303,5 +305,7 @@ def calculate_salary(emp, year, month, live=False):
         'half_break_days':     work['half_break_days'],
         'unapplied_overtime_days':    work['unapplied_overtime_days'],
         'unapplied_overtime_minutes': work['unapplied_overtime_minutes'],
+        'pending_overtime_days':      work['pending_overtime_days'],
+        'pending_overtime_minutes':   work['pending_overtime_minutes'],
         'settled': None,
     }
