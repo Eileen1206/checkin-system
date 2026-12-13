@@ -3771,6 +3771,102 @@ class OvertimeFilingThresholdTest(TestCase):
         self.assertIn('未滿 30 分鐘', overtime.no_days_reason(self.emp))
 
 
+class DayTypePayDifferenceTest(TestCase):
+    """四種日別的加班費差異 —— 工時一樣，金額差在日別。
+
+    這等於「四種日別該給多少」的規格。任何一個數字變了都要能說出法源，
+    所以金額寫死在這裡，不從程式反推。
+    tools/sql/seed_daytype_demo.sql 產生的就是這組情境。
+    """
+
+    def setUp(self):
+        from datetime import time as _time
+        cache.clear()
+        self.emp = Employee.objects.create(
+            user=User.objects.create_user(username='dt1', first_name='型', last_name='日'),
+            employee_id='DT1', department='外送',
+            employment_type='hourly', hourly_rate=200,
+            work_start_time=_time(9, 0), work_end_time=_time(18, 0),
+            work_days='0,1,2,3,4')
+        # 固定用 2026/11：平日 11/13(五)、休息日 11/14(六)、例假 11/15(日)、
+        # 國定假日 11/12(四)、對照組 11/7(六)。寫死日期，測試才不會隨今天飄。
+        self.year, self.month = 2026, 11
+        self.days = {
+            '平日':     date(2026, 11, 13),
+            '國定假日': date(2026, 11, 12),
+            '休息日':   date(2026, 11, 14),
+            '例假':     date(2026, 11, 15),
+            '對照組':   date(2026, 11, 7),
+        }
+
+    def _seed(self):
+        """每天都 09:00–20:00（扣午休 1 小時 = 10 小時），只有日別不同。"""
+        from attendance.models import Holiday, OvertimeRequest
+        from attendance.utils import payroll
+
+        Holiday.objects.create(date=self.days['國定假日'], name='示範國定假日')
+        for d in self.days.values():
+            for kind, hm in (('clock_in', (9, 0)), ('break_start', (12, 0)),
+                             ('break_end', (13, 0)), ('clock_out', (20, 0))):
+                AttendanceRecord.objects.create(
+                    employee=self.emp, record_type=kind,
+                    timestamp=timezone.make_aware(
+                        datetime(d.year, d.month, d.day, *hm)),
+                    latitude=0, longitude=0, is_valid=True, distance_meters=0)
+        # 對照組刻意不核准：同樣 10 小時，沒核准就只有 ×1
+        for key, d in self.days.items():
+            if key == '對照組':
+                continue
+            cls, minutes = payroll.overtime_minutes(self.emp, d)
+            OvertimeRequest.objects.create(
+                employee=self.emp, date=d, day_class=cls,
+                detected_minutes=minutes, minutes=minutes, source='admin',
+                status=OvertimeRequest.STATUS_APPROVED,
+                processed_at=timezone.now())
+
+    def _rows(self):
+        from attendance.dashboard_views.base import calculate_salary
+        r = calculate_salary(self.emp, self.year, self.month, live=True)
+        return r, {x['date']: x for x in r['day_detail'] if x['worked']}
+
+    def test_same_hours_different_day_class_different_money(self):
+        self._seed()
+        _r, rows = self._rows()
+        self.assertEqual(len(rows), 5)
+        for x in rows.values():
+            self.assertEqual(x['hm'], '10小時')          # 工時完全一樣
+
+        def money(key):
+            x = rows[self.days[key]]
+            return x['cls'], x['base_amount'], x['ot_amount']
+
+        # 平日：前 8 小時算底薪，只有超過的 2 小時有加成（§24 前 2h ×4/3）
+        self.assertEqual(money('平日'), ('平日', 1600, 533))
+        # 休息日：整日皆加班，2h×4/3 + 6h×5/3 + 2h×8/3 = 18 工時當量
+        self.assertEqual(money('休息日'), ('休息日', 0, 3600))
+        # 例假（§40）與國定假日（§39）：整日加倍
+        self.assertEqual(money('例假'), ('例假', 0, 4000))
+        self.assertEqual(money('國定假日'), ('國定假日', 0, 4000))
+        # 對照組：沒核准就沒有加成，但時數照 ×1 計入底薪 —— 錢沒有少給
+        self.assertEqual(money('對照組'), ('休息日', 2000, 0))
+
+    def test_unapproved_is_not_unpaid(self):
+        """未核准 10 小時仍有 2,000 元，只是沒有加成"""
+        self._seed()
+        _r, rows = self._rows()
+        x = rows[self.days['對照組']]
+        self.assertTrue(x['ot_flagged'])                # 畫面要標紅請老闆處理
+        self.assertEqual(x['amount'], 10 * 200)         # 但錢一毛沒少
+
+    def test_the_invariant_still_holds(self):
+        """明細逐日相加 == base + overtime"""
+        self._seed()
+        r, rows = self._rows()
+        self.assertEqual(sum(x['amount'] for x in rows.values()),
+                         r['base'] + r['overtime'])
+
+
+
 class OvertimeReviewPageTest(TestCase):
     """加班審核頁：一頁處理完一個月的加班與工時異議"""
 
