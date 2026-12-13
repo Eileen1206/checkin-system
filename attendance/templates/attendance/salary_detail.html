@@ -156,12 +156,20 @@
     系統<strong>沒有扣</strong>午休。請在下表補上另一張的時間，工時才會正確。
   </div>
   {% endif %}
+  {% if result.pending_overtime_days %}
+  <div class="px-6 py-3 bg-[#FAF3DE] border-b border-[#E3D4A8] text-sm text-[#6B5A14]">
+    👤 有 {{ result.pending_overtime_days|length }} 天<strong>員工已經申請加班，在等你審核</strong>。
+    下表那幾列是琥珀底色，可以直接按「核准」；也可以到
+    <a href="{% url 'dashboard:pending_items' %}" class="underline font-semibold">待處理事項</a>
+    一次看完所有人的申請。
+  </div>
+  {% endif %}
   {% if unapplied_overtime_days %}
   <div class="px-6 py-3 bg-[#F6E4E0] border-b border-[#E7C7C0] text-sm text-[#7A2A20]">
-    有 {{ unapplied_overtime_days|length }} 天有超時但<strong>沒有申請加班</strong>。
+    有 {{ unapplied_overtime_days|length }} 天有超時但<strong>沒有人申請加班</strong>。
     這些時數已照 ×1 計入底薪（出勤紀錄顯示有加班事實，工資不能不給），
     但<strong>沒有</strong>套 1.34／1.67／2 倍的加成。
-    結算前請逐筆決定：「核准」會補上加成，「不計」之後就不再標紅。
+    結算前請逐筆決定：「代為核准」會補上加成，「不計」之後就不再標紅。
   </div>
   {% endif %}
 
@@ -184,7 +192,7 @@
     <tbody class="divide-y divide-gray-50">
       {% for x in day_detail %}
       <tr class="hover:bg-amber-50/30
-        {% if x.incomplete %}bg-[#FBF3D8]/40{% elif x.half_break %}bg-[#F6E4E0]/40{% elif x.ot_flagged %}bg-[#F6E4E0]/40{% endif %}">
+        {% if x.incomplete %}bg-[#FBF3D8]/40{% elif x.half_break %}bg-[#F6E4E0]/40{% elif x.ot_status == 'pending' %}bg-[#FAF3DE]/70{% elif x.ot_flagged %}bg-[#F6E4E0]/40{% endif %}">
         <td class="px-5 py-2.5 text-gray-700">
           {{ x.date|date:"m/d" }}
           {% if x.late_minutes %}
@@ -216,15 +224,18 @@
         <td class="px-2 py-2.5 text-right text-gray-500">
           {% if x.ot_amount %}{{ x.ot_amount|floatformat:0 }}{% elif not x.ot_flagged and x.ot_status == 'none' %}—{% endif %}
 
-          {% if x.ot_flagged %}
-            {# 還沒決定：標紅請老闆處理 #}
-            <div class="text-[11px] text-[#B0382A] font-medium">超時 {{ x.ot_unapplied_hm }} 未申請</div>
+          {# 狀態要先判，不然員工已經送出的日子會被寫成「未申請」 #}
+          {% if x.ot_status == 'pending' %}
+            <div class="text-[11px] text-[#9C8428] font-medium">
+              👤 員工已申請 {{ x.ot_unapplied_hm }}・待你審核
+            </div>
           {% elif x.ot_status == 'approved' %}
             <div class="text-[11px] text-[#2F3B2F]">已核准</div>
           {% elif x.ot_status == 'denied' %}
             <div class="text-[11px] text-gray-400">不計加成</div>
-          {% elif x.ot_status == 'pending' %}
-            <div class="text-[11px] text-[#9C8428]">待審核</div>
+          {% elif x.ot_flagged %}
+            {# 沒人申請，要老闆自己決定 #}
+            <div class="text-[11px] text-[#B0382A] font-medium">超時 {{ x.ot_unapplied_hm }} 未申請</div>
           {% endif %}
 
           {# 決定過的也留著操作 —— 審錯了要退得回來 #}
@@ -237,7 +248,7 @@
               <input type="hidden" name="date" value="{{ x.date|date:'Y-m-d' }}">
               <input type="hidden" name="action" value="approve">
               <button class="px-1.5 py-0.5 rounded-md text-[11px] bg-teal-600 text-white hover:bg-teal-700">
-                {% if x.ot_status == 'none' %}核准{% else %}改為核准{% endif %}
+                {% if x.ot_status == 'pending' %}核准{% elif x.ot_status == 'none' %}代為核准{% else %}改為核准{% endif %}
               </button>
             </form>
             {% endif %}

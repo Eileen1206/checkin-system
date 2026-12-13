@@ -180,6 +180,7 @@ function renderRow(d) {
       ${d.missed_punch ? `<div class="text-xs mt-0.5 ${d.missed_punch_over
           ? 'font-semibold text-white bg-[#B0382A] rounded px-1.5 py-0.5 inline-block'
           : 'text-[#9C8428]'}">漏打卡 ${d.missed_punch} 次${d.missed_punch_over ? `（上限 ${d.missed_punch_limit}）` : ''}</div>` : ''}
+      ${d.pending_overtime ? `<div class="text-xs text-[#9C8428] mt-0.5">👤 加班待審核 ${d.pending_overtime} 天</div>` : ''}
       ${d.unapplied_overtime ? `<div class="text-xs text-[#B0382A] mt-0.5">未申請加班 ${d.unapplied_overtime} 天</div>` : ''}
     </td>
     <td class="px-5 py-3 text-gray-600">${money(d.base)} 元</td>

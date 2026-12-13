@@ -116,6 +116,7 @@ def salary_calc_api(request):
         'missed_punch_limit': r.get('missed_punch_limit', 0),
         'missed_punch_over': r.get('missed_punch_over', False),
         'unapplied_overtime': len(r.get('unapplied_overtime_days', [])),
+        'pending_overtime': len(r.get('pending_overtime_days', [])),
         'settled_id': r['settled'].pk if r.get('settled') else None,
     })
 

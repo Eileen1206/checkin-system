@@ -8,10 +8,17 @@ def user_permissions(request):
 
     pending_counts = {}
     if is_admin_or_finance:
-        from .models import LeaveRequest, LocationCorrectionRequest
+        # 待處理事項頁面上有幾個區塊，這裡就要數幾個 —— 少數一個，
+        # 員工送出的東西就不會讓導覽列的紅點動，老闆根本不知道有事情進來。
+        from .models import (AttendanceDispute, LeaveRequest,
+                             LocationCorrectionRequest, OvertimeRequest)
         pending_counts = {
             'leave_requests':        LeaveRequest.objects.filter(status='pending').count(),
             'location_corrections':  LocationCorrectionRequest.objects.filter(status='pending').count(),
+            'overtime_requests':     OvertimeRequest.objects.filter(
+                status=OvertimeRequest.STATUS_PENDING).count(),
+            'disputes':              AttendanceDispute.objects.filter(
+                status=AttendanceDispute.STATUS_PENDING).count(),
         }
         pending_counts['total'] = sum(pending_counts.values())
 

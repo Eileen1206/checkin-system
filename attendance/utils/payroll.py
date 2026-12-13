@@ -375,10 +375,20 @@ def monthly_work_detail(emp, year, month):
         'late_hm': fmt_hm(late_minutes_total),
         'incomplete_days': [x['date'] for x in detail if x['incomplete']],
         'half_break_days': [x['date'] for x in detail if x['half_break']],
-        # 「待老闆決定」的日子：超時超過門檻、沒核准，也還沒被標記不計
-        'unapplied_overtime_days': [x['date'] for x in detail if x['ot_flagged']],
+        # 都是「待老闆決定」，但要分得開：沒人申請 vs 員工申請了在等你審。
+        # 混在一起的話，薪資明細會把員工已經送出的日子寫成「未申請」，
+        # 老闆就看不出申請這個步驟到底有沒有發生。
+        'unapplied_overtime_days': [
+            x['date'] for x in detail
+            if x['ot_flagged'] and x['ot_status'] == 'none'],
         'unapplied_overtime_minutes': sum(
-            x['ot_unapplied_minutes'] for x in detail if x['ot_flagged']),
+            x['ot_unapplied_minutes'] for x in detail
+            if x['ot_flagged'] and x['ot_status'] == 'none'),
+        'pending_overtime_days': [
+            x['date'] for x in detail if x['ot_status'] == 'pending'],
+        'pending_overtime_minutes': sum(
+            x['ot_unapplied_minutes'] for x in detail
+            if x['ot_status'] == 'pending'),
     }
 
 

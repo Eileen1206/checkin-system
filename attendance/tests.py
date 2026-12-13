@@ -2977,6 +2977,51 @@ class OvertimeManagerViewTest(TestCase):
             detected_minutes=60, minutes=60,
             status=self.OvertimeRequest.STATUS_PENDING, source='line')
 
+    # --- 申請了 vs 沒人申請，要分得出來 ---
+
+    def test_a_filed_day_is_not_counted_as_unapplied(self):
+        """員工送出之後，那天就不該再算進「未申請」"""
+        from attendance.dashboard_views.base import calculate_salary
+        before = calculate_salary(self.emp, 2026, 11, live=True)
+        self.assertEqual(before['unapplied_overtime_days'], [self.d])
+        self.assertEqual(before['pending_overtime_days'], [])
+
+        self._pending()
+        after = calculate_salary(self.emp, 2026, 11, live=True)
+        self.assertEqual(after['unapplied_overtime_days'], [])
+        self.assertEqual(after['pending_overtime_days'], [self.d])
+
+    def test_salary_detail_says_who_applied_instead_of_未申請(self):
+        self._pending()
+        html = self.client.get(
+            f'/dashboard/salary/{self.emp.pk}/detail/?year=2026&month=11'
+        ).content.decode()
+        self.assertIn('員工已申請', html)
+        self.assertIn('待你審核', html)
+        self.assertNotIn('未申請', html)
+
+    def test_salary_detail_still_flags_a_day_nobody_applied_for(self):
+        html = self.client.get(
+            f'/dashboard/salary/{self.emp.pk}/detail/?year=2026&month=11'
+        ).content.decode()
+        self.assertIn('未申請', html)
+        self.assertIn('代為核准', html)        # 不是在審誰的申請，講清楚
+        self.assertNotIn('員工已申請', html)
+
+    def test_nav_badge_counts_overtime_and_disputes(self):
+        """紅點不動的話，老闆不會知道有人送了東西進來"""
+        from attendance.models import AttendanceDispute
+        resp = self.client.get('/dashboard/pending/')
+        self.assertEqual(resp.context['pending_counts']['total'], 0)
+
+        self._pending()
+        AttendanceDispute.objects.create(
+            employee=self.emp, date=self.d, message='那天忘記打下班卡')
+        counts = self.client.get('/dashboard/pending/').context['pending_counts']
+        self.assertEqual(counts['overtime_requests'], 1)
+        self.assertEqual(counts['disputes'], 1)
+        self.assertEqual(counts['total'], 2)
+
     # --- 待處理事項 ---
 
     def test_pending_items_lists_overtime_requests(self):
