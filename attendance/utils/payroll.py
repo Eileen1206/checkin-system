@@ -82,9 +82,36 @@ def daily_wage(emp):
 
 # ───────────────────── 日別判定 ─────────────────────
 
-def classify_day(emp, d, holiday_set, leave_dates):
-    """回傳 '平日' / '休息日' / '例假' / '國定假日'。"""
-    if d in holiday_set:
+def shifted_days(emp, start, end):
+    """這個員工在這段期間內已核准的國定假日調移。
+
+    回傳 (移出的日子, 移入的日子)。移出＝原本的國定假日改成上班日，
+    移入＝改到那天放假。兩邊都要撈，因為調移的兩個日期常常跨月。
+    """
+    from django.db.models import Q
+    from attendance.models import HolidayShift
+    out, into = set(), set()
+    for s in HolidayShift.objects.filter(
+            employee=emp, status=HolidayShift.STATUS_APPROVED
+    ).filter(Q(source_date__range=(start, end)) |
+             Q(target_date__range=(start, end))):
+        out.add(s.source_date)
+        into.add(s.target_date)
+    return out, into
+
+
+def classify_day(emp, d, holiday_set, leave_dates, shifted=None):
+    """回傳 '平日' / '休息日' / '例假' / '國定假日'。
+
+    shifted 是 shifted_days() 的回傳值。調移過的國定假日在原本那天變成
+    一般工作日，在指定的那天才是國定假日 —— 錢全部跟著日別跑，所以
+    只要這裡判對，計薪、加班、報表就都對了。
+    """
+    moved_out, moved_in = shifted or (frozenset(), frozenset())
+
+    if d in moved_in:
+        return '國定假日'
+    if d in holiday_set and d not in moved_out:
         return '國定假日'
     if d.weekday() == 6:          # 週日公休 = 例假
         return '例假'
@@ -183,7 +210,7 @@ def overtime_minutes(emp, d, holiday_set=None, leave_dates=None):
         }
 
     minutes = get_work_minutes(emp, d)
-    cls = classify_day(emp, d, holiday_set, leave_dates)
+    cls = classify_day(emp, d, holiday_set, leave_dates, shifted_days(emp, d, d))
     return cls, day_overtime_minutes(cls, minutes)
 
 
@@ -228,6 +255,9 @@ def monthly_work_detail(emp, year, month):
             employee=emp, date__year=year, date__month=month)
         if lr.is_full_day
     }
+    # 國定假日調移：整個月撈一次，不要每天問一次資料庫
+    _last = _calendar.monthrange(year, month)[1]
+    shifted = shifted_days(emp, date(year, month, 1), date(year, month, _last))
     # 含「只有下班卡」或「缺下班卡」的日子：那些正是老闆要補登的，
     # 不能因為算出 0 分鐘就從明細裡消失。
     day_records = AttendanceRecord.objects.filter(
@@ -280,7 +310,7 @@ def monthly_work_detail(emp, year, month):
             late_minutes_total += late
 
         punches = punches_by_day.get(d, {})
-        cls = classify_day(emp, d, holiday_set, leave_dates)
+        cls = classify_day(emp, d, holiday_set, leave_dates, shifted)
         # 午休只打了一張 → 工時算不準，標出來請老闆補上正確時間
         half_break = ('break_start' in punches) != ('break_end' in punches)
 

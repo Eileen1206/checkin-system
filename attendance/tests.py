@@ -3789,6 +3789,173 @@ class OvertimeFilingThresholdTest(TestCase):
         self.assertIn('未滿 30 分鐘', overtime.no_days_reason(self.emp))
 
 
+class HolidayShiftTest(TestCase):
+    """國定假日調移（§37）：假日挪到別天，錢跟著日別走
+
+    2026/11 的設定：11/12（四）是國定假日，員工週一到週五上班。
+    調到 11/19（四）放。
+    """
+
+    def setUp(self):
+        from datetime import time as _time
+        from attendance.models import Holiday
+        cache.clear()
+        self.emp = Employee.objects.create(
+            user=User.objects.create_user(username='hs1', first_name='移', last_name='調'),
+            employee_id='HS1', department='內勤',
+            employment_type='hourly', hourly_rate=200,
+            work_start_time=_time(9, 0), work_end_time=_time(18, 0),
+            work_days='0,1,2,3,4')
+        self.src = date(2026, 11, 12)          # 週四，國定假日
+        self.dst = date(2026, 11, 19)          # 週四，一般工作日
+        Holiday.objects.create(date=self.src, name='測試假日')
+        self.today = date(2026, 11, 2)
+
+    def _work(self, d, out_h=18, out_m=0):
+        for kind, hm in (('clock_in', (9, 0)), ('break_start', (12, 0)),
+                         ('break_end', (13, 0)), ('clock_out', (out_h, out_m))):
+            AttendanceRecord.objects.create(
+                employee=self.emp, record_type=kind,
+                timestamp=timezone.make_aware(datetime(d.year, d.month, d.day, *hm)),
+                latitude=0, longitude=0, is_valid=True, distance_meters=0)
+
+    def _approve(self):
+        from attendance.utils import holiday_shift as hs
+        shift, msg = hs.apply_for(self.emp, self.src, self.dst, today=self.today)
+        self.assertIsNotNone(shift, msg)
+        ok, _m = hs.decide(shift, True, actor=None)
+        self.assertTrue(ok)
+        return shift
+
+    def _cls(self, d):
+        from attendance.utils import payroll
+        return payroll.overtime_minutes(self.emp, d)[0]
+
+    # --- 日別 ---
+
+    def test_before_approval_nothing_moves(self):
+        self.assertEqual(self._cls(self.src), '國定假日')
+        self.assertEqual(self._cls(self.dst), '平日')
+
+    def test_after_approval_the_two_days_swap(self):
+        self._approve()
+        self.assertEqual(self._cls(self.src), '平日')
+        self.assertEqual(self._cls(self.dst), '國定假日')
+
+    def test_a_pending_request_does_not_move_anything_yet(self):
+        from attendance.utils import holiday_shift as hs
+        hs.apply_for(self.emp, self.src, self.dst, today=self.today)
+        self.assertEqual(self._cls(self.src), '國定假日')
+        self.assertEqual(self._cls(self.dst), '平日')
+
+    def test_denied_leaves_the_holiday_alone(self):
+        from attendance.utils import holiday_shift as hs
+        shift, _ = hs.apply_for(self.emp, self.src, self.dst, today=self.today)
+        hs.decide(shift, False, actor=None)
+        self.assertEqual(self._cls(self.src), '國定假日')
+
+    # --- 錢 ---
+
+    def test_working_the_moved_holiday_is_paid_as_a_normal_day(self):
+        """調移之後那天就是平日：8 小時沒有加班費"""
+        from attendance.dashboard_views.base import calculate_salary
+        self._approve()
+        self._work(self.src)                      # 9-18，扣午休 8 小時
+        r = calculate_salary(self.emp, 2026, 11, live=True)
+        row = [x for x in r['day_detail'] if x['date'] == self.src][0]
+        self.assertEqual(row['cls'], '平日')
+        self.assertEqual(row['base_amount'], 1600)
+        self.assertEqual(row['ot_amount'], 0)
+
+    def test_without_the_shift_the_same_day_would_be_doubled(self):
+        """對照：沒調移的話同樣 8 小時是 §39 加倍"""
+        from attendance.dashboard_views.base import calculate_salary
+        from attendance.models import OvertimeRequest
+        from attendance.utils import payroll
+        self._work(self.src)
+        cls, minutes = payroll.overtime_minutes(self.emp, self.src)
+        OvertimeRequest.objects.create(
+            employee=self.emp, date=self.src, day_class=cls,
+            detected_minutes=minutes, minutes=minutes, source='admin',
+            status=OvertimeRequest.STATUS_APPROVED, processed_at=timezone.now())
+        r = calculate_salary(self.emp, 2026, 11, live=True)
+        row = [x for x in r['day_detail'] if x['date'] == self.src][0]
+        self.assertEqual(row['cls'], '國定假日')
+        self.assertEqual(row['ot_amount'], 8 * 200 * 2)
+
+    def test_working_the_swap_day_is_doubled(self):
+        """調休日被排班的話是 §39 加倍 —— 錢沒少，但假沒放到"""
+        from attendance.models import OvertimeRequest
+        from attendance.utils import payroll
+        self._approve()
+        self._work(self.dst)
+        cls, minutes = payroll.overtime_minutes(self.emp, self.dst)
+        self.assertEqual(cls, '國定假日')
+        self.assertEqual(minutes, 480)            # 整日都算加班時數
+
+    # --- 規則 ---
+
+    def test_target_must_be_a_working_day(self):
+        from attendance.utils import holiday_shift as hs
+        sat = date(2026, 11, 21)
+        ok, reason = hs.can_target(self.emp, self.src, sat, self.today)
+        self.assertFalse(ok)
+        self.assertIn('本來就不用上班', reason)
+
+    def test_target_cannot_be_past_the_deadline(self):
+        from attendance.utils import holiday_shift as hs
+        ok, reason = hs.can_target(self.emp, self.src, date(2027, 3, 4), self.today)
+        self.assertFalse(ok)
+        self.assertIn('最晚', reason)
+
+    def test_deadline_is_two_months_out(self):
+        from attendance.utils import holiday_shift as hs
+        self.assertEqual(hs.deadline_for(self.src), date(2027, 1, 12))
+        # 月底要收斂，不能跑出 2/31
+        self.assertEqual(hs.deadline_for(date(2026, 12, 31)), date(2027, 2, 28))
+
+    def test_cannot_move_a_holiday_twice(self):
+        from attendance.utils import holiday_shift as hs
+        self._approve()
+        shift, msg = hs.apply_for(self.emp, self.src, date(2026, 11, 26),
+                                  today=self.today)
+        self.assertIsNone(shift)
+        self.assertIn('已經申請過', msg)
+
+    def test_a_locked_month_blocks_it(self):
+        from attendance.models import PayrollRecord
+        from attendance.utils import holiday_shift as hs
+        PayrollRecord.objects.create(employee=self.emp, year=2026, month=11, locked=True)
+        shift, msg = hs.apply_for(self.emp, self.src, self.dst, today=self.today)
+        self.assertIsNone(shift)
+        self.assertIn('鎖定', msg)
+
+    def test_changing_the_swap_day_moves_the_holiday_with_it(self):
+        from attendance.utils import holiday_shift as hs
+        shift = self._approve()
+        ok, _msg = hs.change_target(shift, date(2026, 11, 26), today=self.today)
+        self.assertTrue(ok)
+        self.assertEqual(self._cls(self.dst), '平日')
+        self.assertEqual(self._cls(date(2026, 11, 26)), '國定假日')
+
+    def test_a_swap_day_that_already_passed_cannot_be_changed(self):
+        from attendance.utils import holiday_shift as hs
+        shift = self._approve()
+        ok, reason = hs.change_target(shift, date(2026, 11, 26),
+                                      today=date(2026, 11, 20))
+        self.assertFalse(ok)
+        self.assertIn('已經過了', reason)
+
+    def test_eligible_list_skips_holidays_on_a_day_off(self):
+        """假日落在他本來就不上班的日子，沒有班可以調"""
+        from attendance.models import Holiday
+        from attendance.utils import holiday_shift as hs
+        Holiday.objects.create(date=date(2026, 11, 22), name='週日假日')   # 週日
+        got = {x['date'] for x in hs.eligible_holidays(self.emp, self.today)}
+        self.assertIn(self.src, got)
+        self.assertNotIn(date(2026, 11, 22), got)
+
+
 class DayTypePayDifferenceTest(TestCase):
     """四種日別的加班費差異 —— 工時一樣，金額差在日別。
 

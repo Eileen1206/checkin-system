@@ -151,6 +151,7 @@ ORS_API_KEY = env('ORS_API_KEY', default='')
 LIFF_DELIVERY_ID       = env('LIFF_DELIVERY_ID', default='')
 LIFF_DELIVERY_ROUTE_ID = env('LIFF_DELIVERY_ROUTE_ID', default='')
 LIFF_OVERTIME_ID       = env('LIFF_OVERTIME_ID', default='')
+LIFF_HOLIDAY_ID        = env('LIFF_HOLIDAY_ID', default='')
 
 # 系統對外網址（用於 LINE push 連結）
 SITE_URL = env('SITE_URL', default='http://localhost:8000')
@@ -177,6 +178,10 @@ OVERTIME_FILING_DEADLINE_DAY = env.int('OVERTIME_FILING_DEADLINE_DAY', default=5
 # 門檻只決定「值不值得走申請與審核流程」，不是不給錢。
 # 與 OVERTIME_GRACE_SECONDS 是兩回事：那個是下班 10 分鐘內不計入工時。
 OVERTIME_MIN_MINUTES = env.int('OVERTIME_MIN_MINUTES', default=30)
+
+# 國定假日調移（§37）：核准後最多可以挪幾個月。期限限制的是「挪多遠」，
+# 不是「過期作廢」—— 指定日一定在期限內，日子一到義務就結束。
+HOLIDAY_SHIFT_MONTHS = env.int('HOLIDAY_SHIFT_MONTHS', default=2)
 
 # 每月漏打卡次數上限，超過即在後台標紅
 MISSED_PUNCH_MONTHLY_LIMIT = env.int('MISSED_PUNCH_MONTHLY_LIMIT', default=5)

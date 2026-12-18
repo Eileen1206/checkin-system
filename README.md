@@ -113,6 +113,7 @@ MANAGER_LINE_USER_ID=
 LIFF_DELIVERY_ID=
 LIFF_DELIVERY_ROUTE_ID=
 LIFF_OVERTIME_ID=
+LIFF_HOLIDAY_ID=
 
 # LINE Rich Menu
 RICHMENU_DELIVERY=
@@ -140,8 +141,9 @@ Console → 你的 **LINE Login** channel → **LIFF** 分頁 → Add，一個�
 | `LIFF_DELIVERY_ID` | `https://你的網域/liff/delivery/` | 送貨完成（GPS 驗證） |
 | `LIFF_DELIVERY_ROUTE_ID` | `https://你的網域/liff/delivery/route/` | 送貨路線 |
 | `LIFF_OVERTIME_ID` | `https://你的網域/liff/overtime/` | 加班申請、工時異議 |
+| `LIFF_HOLIDAY_ID` | `https://你的網域/liff/holiday/` | 國定假日調休 |
 
-三個都選 **Size = Full**，並保留預設的 `profile` 權限 —— 頁面是靠它認出
+四個都選 **Size = Full**，並保留預設的 `profile` 權限 —— 頁面是靠它認出
 是哪位員工的。建好後複製 LIFF ID（形如 `2001234567-AbCdEfGh`）填進環境變數。
 
 部署在 Railway 的話，環境變數在 **專案 → 點進該 service → Variables**

@@ -16,6 +16,7 @@ import json
 from datetime import date, datetime, timedelta
 
 from django.contrib.auth.decorators import login_required
+from django.db.models import Q
 from django.http import HttpResponse
 from django.shortcuts import render
 from django.utils import timezone
@@ -52,12 +53,19 @@ def weeks_of_month(year, month):
     return out
 
 
-def _cell(emp, d, punches, leave, holiday_name, ot_req, today, sched):
+def _cell(emp, d, punches, leave, holiday_name, ot_req, today, sched, shifted=None):
     """一格的內容。punches 是 {type: record}、sched 是 (上班, 下班)。
 
     打卡與班別都由呼叫端批次撈好餵進來，這裡不再查資料庫。
+    shifted 是該員工的國定假日調移，會改變這一格到底算不算假日。
     """
     sched_start, _sched_end = sched
+    moved_out, moved_in = shifted or (frozenset(), frozenset())
+    # 調移過的：原本那天對他來說已經是上班日，改到的那天才是假日
+    if d in moved_out:
+        holiday_name = ''
+    elif d in moved_in:
+        holiday_name = holiday_name or '調休'
     is_future = d > today
     late_seconds = 0
     cls_day = None
@@ -102,7 +110,8 @@ def _cell(emp, d, punches, leave, holiday_name, ot_req, today, sched):
         if minutes:
             cls_day = payroll.classify_day(
                 emp, d, {d} if holiday_name else set(),
-                {d} if (leave and leave.is_full_day) else set())
+                {d} if (leave and leave.is_full_day) else set(),
+                (moved_out, moved_in))
             ot_minutes = payroll.day_overtime_minutes(cls_day, minutes)
 
     # 加班的申請狀態：這頁要看得出哪些加班還沒處理
@@ -189,6 +198,16 @@ def build_rows(employees, days, today, only_issues=False):
         for sh in ShiftOverride.objects.filter(
             employee_id__in=emp_ids, date__range=(start, end))
     }
+    # 國定假日調移：一次撈完所有人，維持「查詢數不隨人數成長」
+    from attendance.models import HolidayShift
+    hol_shift = {}
+    for hs in HolidayShift.objects.filter(
+            employee_id__in=emp_ids, status=HolidayShift.STATUS_APPROVED
+    ).filter(Q(source_date__range=(start, end)) |
+             Q(target_date__range=(start, end))):
+        out, into = hol_shift.setdefault(hs.employee_id, (set(), set()))
+        out.add(hs.source_date)
+        into.add(hs.target_date)
 
     rows, day_minutes = [], [0] * len(days)
     for emp in employees:
@@ -197,7 +216,8 @@ def build_rows(employees, days, today, only_issues=False):
                   leave_map.get((emp.pk, d)), holidays.get(d),
                   ot_map.get((emp.pk, d)), today,
                   shift_map.get((emp.pk, d),
-                                (emp.work_start_time, emp.work_end_time)))
+                                (emp.work_start_time, emp.work_end_time)),
+                  hol_shift.get(emp.pk))
             for d in days
         ]
         total = sum(c['minutes'] for c in cells)

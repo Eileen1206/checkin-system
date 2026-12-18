@@ -890,3 +890,77 @@ class MaintenanceWindow(models.Model):
         soon = next((w for w in rows
                      if w.starts_at > now and w.is_upcoming(now)), None)
         return active, soon
+
+
+class HolidayShift(models.Model):
+    """國定假日調移（勞基法 §37）：把國定假日挪到其他工作日放。
+
+    原本的國定假日變成正常工作日 —— 那天上班是平日工資，超過 8 小時才算
+    加班；指定的那天變成國定假日 —— 不用上班、工資照給。
+
+    期限（預設兩個月）限制的是「可以挪到多遠」，不是「過期作廢」。
+    指定日一定在期限之內，所以日子一到義務就結束了，不會有扣打憑空消失
+    這種事 —— 國定假日的工資是照給的，不能因為沒排到就不見。
+
+    真正要防的是「調休日當天又被排班」：那天變成國定假日，來上班就是
+    §39 加倍，錢不會少，但假還是沒放到。提醒排程盯的就是這件事。
+    """
+    STATUS_PENDING = 'pending'
+    STATUS_APPROVED = 'approved'
+    STATUS_DENIED = 'denied'
+    STATUS_CANCELLED = 'cancelled'
+    STATUS_CASHED = 'cashed'
+    STATUS_CHOICES = [
+        (STATUS_PENDING,   '待審核'),
+        (STATUS_APPROVED,  '已核准'),
+        (STATUS_DENIED,    '已拒絕'),
+        (STATUS_CANCELLED, '已取消'),
+        (STATUS_CASHED,    '已折現'),
+    ]
+    SOURCE_CHOICES = [
+        ('line',  '員工申請'),
+        ('admin', '老闆代登'),
+    ]
+
+    employee = models.ForeignKey(Employee, on_delete=models.CASCADE,
+                                 related_name='holiday_shifts', verbose_name='員工')
+    source_date = models.DateField('原國定假日', help_text='這天改成正常上班')
+    target_date = models.DateField('調休日', help_text='這天改放假，工資照給')
+    deadline = models.DateField('最晚調到哪天',
+                                help_text='申請當下算出來並凍結，之後改規則不影響已核准的')
+    status = models.CharField('狀態', max_length=10, choices=STATUS_CHOICES,
+                              default=STATUS_PENDING)
+    source = models.CharField('來源', max_length=10, choices=SOURCE_CHOICES, default='line')
+    note = models.CharField('備註', max_length=100, blank=True)
+
+    requested_at = models.DateTimeField('申請時間', auto_now_add=True)
+    processed_at = models.DateTimeField('處理時間', null=True, blank=True)
+    processed_by = models.ForeignKey(User, on_delete=models.SET_NULL, null=True, blank=True,
+                                     related_name='processed_holiday_shifts', verbose_name='處理者')
+    cashed_amount = models.IntegerField('折現金額', null=True, blank=True)
+
+    class Meta:
+        verbose_name = '國定假日調移'
+        verbose_name_plural = '國定假日調移'
+        # 一個國定假日只能調移一次
+        unique_together = [['employee', 'source_date']]
+        ordering = ['-source_date']
+
+    def __str__(self):
+        return f'{self.employee} {self.source_date} → {self.target_date}'
+
+    @property
+    def is_active(self):
+        """有沒有在影響日別判定。"""
+        return self.status == self.STATUS_APPROVED
+
+    def is_done(self, today=None):
+        """調休日過了就算結束了 —— 那天有沒有真的休到是另一回事。"""
+        from django.utils import timezone as _tz
+        today = today or _tz.localdate()
+        return self.is_active and self.target_date <= today
+
+    def days_left(self, today=None):
+        from django.utils import timezone as _tz
+        today = today or _tz.localdate()
+        return (self.target_date - today).days

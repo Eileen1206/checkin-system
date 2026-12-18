@@ -535,3 +535,89 @@ def _notify_manager_dispute(dispute, locked=False):
                       line_ui.bubble('工時異議', line_ui.COLOR_LEAVE, body, []))],
         dedupe_key=f'dispute_{dispute.pk}',
     )
+
+
+# ───────────────────── 國定假日調移 ─────────────────────
+
+def liff_holiday_page(request):
+    """LIFF 頁面：可以調移的國定假日，以及自己已經調的。"""
+    return render(request, 'liff/holiday.html', {
+        'liff_id': settings.LIFF_HOLIDAY_ID,
+    })
+
+
+@csrf_exempt
+def liff_holiday_list(request):
+    """POST：可申請的國定假日 ＋ 我的調移紀錄。"""
+    if request.method != 'POST':
+        return JsonResponse({'ok': False}, status=405)
+
+    from .utils import holiday_shift as hs
+
+    data = json.loads(request.body or '{}')
+    emp, _uid = _employee_from_line(data)
+    if not emp:
+        return JsonResponse({'ok': False, 'error': '查無此員工，請先綁定 LINE。'})
+
+    view = hs.month_view(emp)
+    view.update({
+        'ok': True,
+        'name': emp.user.get_full_name() or emp.user.username,
+        'months': hs.window_months(),
+    })
+    return JsonResponse(view)
+
+
+@csrf_exempt
+def liff_holiday_submit(request):
+    """POST：申請把某個國定假日調到另一天。"""
+    if request.method != 'POST':
+        return JsonResponse({'ok': False}, status=405)
+
+    from datetime import datetime as _dt
+    from . import line_holiday
+    from .utils import holiday_shift as hs
+
+    data = json.loads(request.body or '{}')
+    emp, _uid = _employee_from_line(data)
+    if not emp:
+        return JsonResponse({'ok': False, 'error': '查無此員工，請先綁定 LINE。'})
+
+    try:
+        source = _dt.strptime(str(data.get('source', '')), '%Y-%m-%d').date()
+        target = _dt.strptime(str(data.get('target', '')), '%Y-%m-%d').date()
+    except ValueError:
+        return JsonResponse({'ok': False, 'error': '日期格式錯誤'})
+
+    shift, msg = hs.apply_for(emp, source, target, source='line',
+                              note=(data.get('note') or '')[:100])
+    if not shift:
+        return JsonResponse({'ok': False, 'error': msg})
+
+    line_holiday.notify_manager(shift)
+    return JsonResponse({'ok': True, 'message': msg})
+
+
+@csrf_exempt
+def liff_holiday_change(request):
+    """POST：改調休日。只要那天還沒到就能改。"""
+    if request.method != 'POST':
+        return JsonResponse({'ok': False}, status=405)
+
+    from datetime import datetime as _dt
+    from .models import HolidayShift
+    from .utils import holiday_shift as hs
+
+    data = json.loads(request.body or '{}')
+    emp, _uid = _employee_from_line(data)
+    if not emp:
+        return JsonResponse({'ok': False, 'error': '查無此員工，請先綁定 LINE。'})
+
+    try:
+        target = _dt.strptime(str(data.get('target', '')), '%Y-%m-%d').date()
+        shift = HolidayShift.objects.get(pk=int(data.get('pk', 0)), employee=emp)
+    except (ValueError, HolidayShift.DoesNotExist):
+        return JsonResponse({'ok': False, 'error': '找不到這筆調移'})
+
+    ok, msg = hs.change_target(shift, target)
+    return JsonResponse({'ok': ok, 'message' if ok else 'error': msg})
