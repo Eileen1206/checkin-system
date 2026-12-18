@@ -94,9 +94,10 @@ def shifted_days(emp, start, end):
     for s in HolidayShift.objects.filter(
             employee=emp, status=HolidayShift.STATUS_APPROVED
     ).filter(Q(source_date__range=(start, end)) |
-             Q(target_date__range=(start, end))):
+             Q(target_date__range=(start, end))).distinct():
         out.add(s.source_date)
-        into.add(s.target_date)
+        if s.target_date:            # 還沒排定的扣打不影響任何一天的日別
+            into.add(s.target_date)
     return out, into
 
 

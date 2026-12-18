@@ -53,6 +53,7 @@ urlpatterns = [
     path('dispute/<int:pk>/handle/', dashboard_views.dispute_handle, name='dispute_handle'),
     path('holiday-shift/<int:pk>/decide/', dashboard_views.holiday_shift_decide, name='holiday_shift_decide'),
     path('holiday-shift/<int:pk>/change/', dashboard_views.holiday_shift_change, name='holiday_shift_change'),
+    path('holiday-shift/<int:pk>/resolve/', dashboard_views.holiday_shift_resolve, name='holiday_shift_resolve'),
     path('overtime/', dashboard_views.overtime_review, name='overtime_review'),
     path('overtime/batch/', dashboard_views.overtime_batch, name='overtime_batch'),
     path('overtime/window/toggle/', dashboard_views.overtime_window_toggle, name='overtime_window_toggle'),

@@ -111,6 +111,8 @@ function render() {
           <input type="date" id="t-${esc(h.date)}" max="${esc(h.deadline)}">
           <button class="primary mt" style="width:100%"
                   onclick="submit('${esc(h.date)}')">送出調休申請</button>
+          <button class="mt" style="width:100%"
+                  onclick="submit('${esc(h.date)}', true)">先不指定，之後再排</button>
         </div>
       </div>`).join('');
   }
@@ -123,21 +125,28 @@ function render() {
   mine.innerHTML = DATA.mine.map(m => {
     const cls = m.status === 'approved' ? 'c-approved'
               : m.status === 'pending'  ? 'c-pending' : 'c-denied';
-    const soon = (m.status === 'approved' && m.days_left >= 0 && m.days_left <= 7)
+    const soon = (m.state === 'overdue')
+      ? `<span class="chip c-soon">逾期</span>`
+      : (m.state === 'unscheduled' && m.days_to_deadline <= 14)
+      ? `<span class="chip c-soon">剩 ${m.days_to_deadline} 天</span>`
+      : (m.state === 'scheduled' && m.days_left >= 0 && m.days_left <= 7)
       ? `<span class="chip c-soon">還有 ${m.days_left} 天</span>` : '';
     const change = m.can_change ? `
         <div class="mt">
-          <input type="date" id="c-${m.pk}" value="${esc(m.target_iso)}">
+          <input type="date" id="c-${m.pk}" value="${esc(m.target_iso)}"
+                 max="${esc(m.deadline)}">
           <button class="mt" style="width:100%"
-                  onclick="change(${m.pk})">改成這天</button>
+                  onclick="change(${m.pk})">${m.target ? '改成這天' : '排在這天'}</button>
+          ${m.target ? `<button class="mt" style="width:100%"
+                  onclick="clearDate(${m.pk})">取消排定</button>` : ''}
         </div>` : '';
     return `
       <div class="card">
         <div class="row">
           <span class="d">${esc(m.source)}</span>
           <span class="arrow">→</span>
-          <span class="d">${esc(m.target)}</span>
-          <span class="chip ${cls}">${esc(m.status_label)}</span>
+          <span class="d">${m.target ? esc(m.target) : '還沒排'}</span>
+          <span class="chip ${cls}">${esc(m.state_label)}</span>
           ${soon}
         </div>
         <div class="due">最晚 ${esc(m.deadline_label)}</div>
@@ -146,10 +155,12 @@ function render() {
   }).join('');
 }
 
-function submit(source) {
+function submit(source, later) {
   const el = document.getElementById('t-' + source);
-  if (!el || !el.value) { note('請先選一個要放假的日子', 'warn'); return; }
-  post('/liff/holiday/submit/', {source: source, target: el.value})
+  if (!later && (!el || !el.value)) {
+    note('請先選一個要放假的日子，或按「先不指定」', 'warn'); return;
+  }
+  post('/liff/holiday/submit/', {source: source, target: later ? '' : el.value})
     .then(r => {
       if (!r.ok) { note(r.error || '送出失敗', 'warn'); return; }
       note(r.message, 'info');
@@ -158,10 +169,14 @@ function submit(source) {
     .catch(() => note('連線失敗，請再試一次', 'warn'));
 }
 
+function clearDate(pk) { sendChange(pk, ''); }
 function change(pk) {
   const el = document.getElementById('c-' + pk);
   if (!el || !el.value) return;
-  post('/liff/holiday/change/', {pk: pk, target: el.value})
+  sendChange(pk, el.value);
+}
+function sendChange(pk, target) {
+  post('/liff/holiday/change/', {pk: pk, target: target})
     .then(r => {
       if (!r.ok) { note(r.error || '改不了', 'warn'); return; }
       note(r.message, 'info');

@@ -72,6 +72,10 @@ def pending_items(request):
         dp.ot_hm = payroll_utils.fmt_hm(dp.ot_minutes) if dp.ot_minutes else '0'
 
     from ..models import HolidayShift
+    from ..utils import holiday_shift as hs_utils
+    # 排定的日子過了卻有打卡 —— 假沒放到，要老闆決定補不補
+    missed_shifts = hs_utils.worked_on_swap_day(today)
+    overdue_shifts = hs_utils.open_credits(today, overdue_only=True)
     pending_shifts = (
         HolidayShift.objects
         .filter(status=HolidayShift.STATUS_PENDING)
@@ -80,6 +84,8 @@ def pending_items(request):
 
     return render(request, 'attendance/pending_items.html', {
         'pending_shifts':      pending_shifts,
+        'missed_shifts':       missed_shifts,
+        'overdue_shifts':      overdue_shifts,
         'pending_disputes':    pending_disputes,
         'pending_leaves':      pending_leaves,
         'pending_corrections': pending_corrections,
@@ -575,5 +581,21 @@ def holiday_shift_change(request, pk):
         return redirect('dashboard:pending_items')
 
     ok, msg = hs.change_target(shift, target, actor=request.user)
+    (messages.success if ok else messages.warning)(request, msg)
+    return redirect('dashboard:pending_items')
+
+
+@login_required
+@require_group('admin', 'finance')
+def holiday_shift_resolve(request, pk):
+    """調休日當天他還是來上班了 —— 老闆決定補一天還是就這樣。"""
+    from ..models import HolidayShift
+    from ..utils import holiday_shift as hs
+
+    shift = get_object_or_404(HolidayShift, pk=pk)
+    if request.POST.get('action') == 'release':
+        ok, msg = hs.release(shift, actor=request.user)
+    else:
+        ok, msg = hs.mark_used(shift, actor=request.user)
     (messages.success if ok else messages.warning)(request, msg)
     return redirect('dashboard:pending_items')

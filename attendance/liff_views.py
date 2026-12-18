@@ -583,9 +583,10 @@ def liff_holiday_submit(request):
     if not emp:
         return JsonResponse({'ok': False, 'error': '查無此員工，請先綁定 LINE。'})
 
+    raw_target = (data.get('target') or '').strip()
     try:
         source = _dt.strptime(str(data.get('source', '')), '%Y-%m-%d').date()
-        target = _dt.strptime(str(data.get('target', '')), '%Y-%m-%d').date()
+        target = _dt.strptime(raw_target, '%Y-%m-%d').date() if raw_target else None
     except ValueError:
         return JsonResponse({'ok': False, 'error': '日期格式錯誤'})
 
@@ -613,8 +614,9 @@ def liff_holiday_change(request):
     if not emp:
         return JsonResponse({'ok': False, 'error': '查無此員工，請先綁定 LINE。'})
 
+    raw = (data.get('target') or '').strip()
     try:
-        target = _dt.strptime(str(data.get('target', '')), '%Y-%m-%d').date()
+        target = _dt.strptime(raw, '%Y-%m-%d').date() if raw else None
         shift = HolidayShift.objects.get(pk=int(data.get('pk', 0)), employee=emp)
     except (ValueError, HolidayShift.DoesNotExist):
         return JsonResponse({'ok': False, 'error': '找不到這筆調移'})

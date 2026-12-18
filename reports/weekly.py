@@ -207,7 +207,8 @@ def build_rows(employees, days, today, only_issues=False):
              Q(target_date__range=(start, end))):
         out, into = hol_shift.setdefault(hs.employee_id, (set(), set()))
         out.add(hs.source_date)
-        into.add(hs.target_date)
+        if hs.target_date:
+            into.add(hs.target_date)
 
     rows, day_minutes = [], [0] * len(days)
     for emp in employees:

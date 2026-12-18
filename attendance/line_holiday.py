@@ -42,37 +42,68 @@ def notify_employee(shift, approved):
     if not emp.line_user_id:
         return False
     src = f'{shift.source_date.month}/{shift.source_date.day}'
-    tgt = f'{shift.target_date.month}/{shift.target_date.day}'
-    if approved:
+    if not approved:
+        text = f'❌ {src} 的調休申請未核准，那天維持國定假日。'
+    elif shift.target_date:
+        tgt = f'{shift.target_date.month}/{shift.target_date.day}'
         text = (f'✅ {src} 的國定假日已改到 {tgt} 放\n'
                 f'{src} 當天要正常上班。')
     else:
-        text = f'❌ {src} 的調休申請未核准，那天維持國定假日。'
+        # 還沒排的扣打 —— 把期限講清楚，不然他不知道要在什麼時候之前用掉
+        due = f'{shift.deadline.month}/{shift.deadline.day}'
+        text = (f'✅ {src} 的調休已核准，你有一天假可以放\n'
+                f'{due} 前都可以排，到網頁上選日子。\n'
+                f'{src} 當天要正常上班。')
     return line_push.push_once(
         emp.line_user_id, text,
         dedupe_key=f'hs_done_{shift.pk}_{shift.status}')
 
 
-def remind_employee(shift, today):
-    """提醒員工調休日快到了（或還有多久）。"""
+def nudge_employee(shift, today):
+    """催員工把還沒排的那天排掉。"""
     emp = shift.employee
     if not emp.line_user_id:
         return False
-    tgt = f'{shift.target_date.month}/{shift.target_date.day}'
+    left = shift.days_to_deadline(today)
+    due = f'{shift.deadline.month}/{shift.deadline.day}'
     body = [
-        line_ui.text(f'你的調休日是 {tgt}', size='md', weight='bold'),
-        line_ui.text(f'還有 {shift.days_left(today)} 天・要改日期還來得及',
+        line_ui.text(f'你有一天調休還沒排', size='md', weight='bold'),
+        line_ui.text(f'{due} 前要休掉・剩 {left} 天',
                      size='sm', color=line_ui.COLOR_MUTED),
     ]
     url = _liff_url()
-    footer = [line_ui.uri_button('📅 改調休日', url, COLOR)] if url else []
-    msgs = ([line_ui.flex(f'調休日 {tgt}',
-                          line_ui.bubble('國定假日調移', COLOR, body, footer))]
-            if url else f'📅 你的調休日是 {tgt}，還有 {shift.days_left(today)} 天。')
+    msgs = ([line_ui.flex('調休還沒排',
+                          line_ui.bubble('國定假日調休', COLOR, body,
+                                         [line_ui.uri_button('📅 現在排', url, COLOR)]))]
+            if url else f'📅 你有一天調休還沒排，{due} 前要休掉，剩 {left} 天。')
+    # 一週催一次就好，不要天天吵
+    week = today.isocalendar()[:2]
     return line_push.push_once(
         emp.line_user_id, msgs,
-        dedupe_key=f'hs_remind_emp_{shift.pk}_{shift.target_date}',
-        ttl=90 * 24 * 3600)
+        dedupe_key=f'hs_nudge_{shift.pk}_{week[0]}_{week[1]}',
+        ttl=14 * 24 * 3600)
+
+
+def remind_manager_overdue(shifts, today):
+    """逾期未休：一直吵老闆，直到他排掉或折現。"""
+    manager_id = getattr(settings, 'MANAGER_LINE_USER_ID', '')
+    if not manager_id or not shifts:
+        return False
+    body = [line_ui.text(f'有 {len(shifts)} 天調休逾期還沒休掉',
+                         size='md', weight='bold')]
+    for s in shifts[:10]:
+        name = s.employee.user.get_full_name() or s.employee.user.username
+        body.append(line_ui.text(
+            f'{name}　{s.source_date.month}/{s.source_date.day} 的假・'
+            f'{s.deadline.month}/{s.deadline.day} 到期', size='sm'))
+    body.append(line_ui.text('國定假日的工資是照給的，排一天給他或在後台折現。',
+                             size='xs', color=line_ui.COLOR_MUTED))
+    week = today.isocalendar()[:2]
+    return line_push.push_once(
+        manager_id,
+        [line_ui.flex('調休逾期', line_ui.bubble('國定假日調休', COLOR, body, []))],
+        dedupe_key=f'hs_overdue_{week[0]}_{week[1]}',
+        ttl=14 * 24 * 3600)
 
 
 def remind_manager(shifts, today):

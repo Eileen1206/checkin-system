@@ -925,7 +925,11 @@ class HolidayShift(models.Model):
     employee = models.ForeignKey(Employee, on_delete=models.CASCADE,
                                  related_name='holiday_shifts', verbose_name='員工')
     source_date = models.DateField('原國定假日', help_text='這天改成正常上班')
-    target_date = models.DateField('調休日', help_text='這天改放假，工資照給')
+    # 可以先不排 —— 這是一天「扣打」，不是預約。期限內隨時排、隨時改。
+    target_date = models.DateField('調休日', null=True, blank=True,
+                                   help_text='排定的那天改放假，工資照給；留空表示還沒排')
+    used_on = models.DateField('實際休到的那天', null=True, blank=True,
+                               help_text='調休日過了而且當天沒打卡，才算真的休到')
     deadline = models.DateField('最晚調到哪天',
                                 help_text='申請當下算出來並凍結，之後改規則不影響已核准的')
     status = models.CharField('狀態', max_length=10, choices=STATUS_CHOICES,
@@ -951,16 +955,37 @@ class HolidayShift(models.Model):
 
     @property
     def is_active(self):
-        """有沒有在影響日別判定。"""
-        return self.status == self.STATUS_APPROVED
+        """有沒有在影響日別判定。排定了才會動到日別。"""
+        return self.status == self.STATUS_APPROVED and self.target_date is not None
 
-    def is_done(self, today=None):
-        """調休日過了就算結束了 —— 那天有沒有真的休到是另一回事。"""
+    @property
+    def is_open(self):
+        """扣打還在不在他手上（還沒休掉、也還沒折現）。"""
+        return (self.status == self.STATUS_APPROVED
+                and self.used_on is None)
+
+    def state(self, today=None):
+        """給人看的狀態：未排定 / 已排定 / 已使用 / 逾期未休。"""
         from django.utils import timezone as _tz
         today = today or _tz.localdate()
-        return self.is_active and self.target_date <= today
+        if self.status != self.STATUS_APPROVED:
+            return self.status
+        if self.used_on:
+            return 'used'
+        if self.target_date and self.target_date > today:
+            return 'scheduled'
+        if self.deadline < today:
+            return 'overdue'
+        return 'unscheduled'
+
+    def days_to_deadline(self, today=None):
+        from django.utils import timezone as _tz
+        today = today or _tz.localdate()
+        return (self.deadline - today).days
 
     def days_left(self, today=None):
         from django.utils import timezone as _tz
         today = today or _tz.localdate()
+        if not self.target_date:
+            return None
         return (self.target_date - today).days

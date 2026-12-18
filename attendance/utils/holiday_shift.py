@@ -16,6 +16,18 @@ from django.utils import timezone
 from ..models import Holiday, HolidayShift, LeaveRecord, PayrollRecord
 
 
+STATE_LABEL = {
+    'unscheduled': '還沒排',
+    'scheduled':   '已排定',
+    'used':        '已休',
+    'overdue':     '逾期未休',
+    'pending':     '待審核',
+    'denied':      '已拒絕',
+    'cancelled':   '已取消',
+    'cashed':      '已折現',
+}
+
+
 def window_months():
     """核准後最多可以挪幾個月。"""
     return getattr(settings, 'HOLIDAY_SHIFT_MONTHS', 2)
@@ -101,8 +113,8 @@ def can_target(emp, source_date, target_date, today=None):
     return True, ''
 
 
-def can_apply(emp, source_date, target_date, today=None):
-    """整筆申請能不能成立。"""
+def can_apply(emp, source_date, target_date=None, today=None):
+    """整筆申請能不能成立。target_date 可以留空 —— 先把扣打拿到手，之後再排。"""
     today = today or timezone.localdate()
 
     if not Holiday.objects.filter(date=source_date).exists():
@@ -116,19 +128,25 @@ def can_apply(emp, source_date, target_date, today=None):
             status__in=[HolidayShift.STATUS_DENIED,
                         HolidayShift.STATUS_CANCELLED]).exists():
         return False, '這個假日已經申請過調移了。'
+    if target_date is None:
+        return True, ''
     return can_target(emp, source_date, target_date, today)
 
 
-def apply_for(emp, source_date, target_date, source='line', note='', today=None):
-    """建立一筆調移申請。回傳 (物件或 None, 訊息)。"""
+def apply_for(emp, source_date, target_date=None, source='line', note='', today=None):
+    """建立一筆調移申請。target_date 留空就是「先拿扣打，之後再排」。"""
     ok, reason = can_apply(emp, source_date, target_date, today)
     if not ok:
         return None, reason
     shift = HolidayShift.objects.create(
         employee=emp, source_date=source_date, target_date=target_date,
         deadline=deadline_for(source_date), source=source, note=note[:100])
-    return shift, f'{source_date.month}/{source_date.day} 的假已送出申請，改到 ' \
-                  f'{target_date.month}/{target_date.day}'
+    due = shift.deadline
+    if target_date:
+        return shift, (f'{source_date.month}/{source_date.day} 的假已送出申請，'
+                       f'改到 {target_date.month}/{target_date.day}')
+    return shift, (f'{source_date.month}/{source_date.day} 的假已送出申請，'
+                   f'{due.month}/{due.day} 前都可以排')
 
 
 def change_target(shift, new_target, actor=None, today=None):
@@ -139,16 +157,21 @@ def change_target(shift, new_target, actor=None, today=None):
     if shift.status not in (HolidayShift.STATUS_PENDING,
                             HolidayShift.STATUS_APPROVED):
         return False, f'這筆已經是「{shift.get_status_display()}」，不能改日期。'
-    if shift.target_date <= today:
+    if shift.used_on:
+        return False, '這天已經休掉了。'
+    # 已經排定而且那天過了：那是既成事實，不能事後改
+    if shift.target_date and shift.target_date <= today:
         return False, '原本的調休日已經過了，改不了。要再調一天請跟老闆說。'
-
-    ok, reason = can_target(shift.employee, shift.source_date, new_target, today)
-    if not ok:
-        return False, reason
+    if new_target is not None:
+        ok, reason = can_target(shift.employee, shift.source_date, new_target, today)
+        if not ok:
+            return False, reason
 
     old = shift.target_date
     shift.target_date = new_target
     shift.save(update_fields=['target_date'])
+    verb = (f'已改成 {new_target.month}/{new_target.day}' if new_target
+            else '已取消排定，期限內可以再排')
     AuditLog.objects.create(
         actor=actor if (actor and actor.is_authenticated) else None,
         action='update', target_model='HolidayShift', target_id=shift.pk,
@@ -156,7 +179,7 @@ def change_target(shift, new_target, actor=None, today=None):
                  'source_date': str(shift.source_date),
                  'target_date': {'from': str(old), 'to': str(new_target)}},
     )
-    return True, f'調休日已改成 {new_target.month}/{new_target.day}'
+    return True, f'調休日{verb}'
 
 
 def decide(shift, approved, actor=None, allow_change=False):
@@ -170,7 +193,7 @@ def decide(shift, approved, actor=None, allow_change=False):
     name = shift.employee.user.get_full_name() or shift.employee.user.username
 
     for d in (shift.source_date, shift.target_date):
-        if _locked(shift.employee, d):
+        if d and _locked(shift.employee, d):
             return False, (f'{d.year}/{d.month:02d} 的薪資已結算鎖定，'
                            f'金額是凍結的。請先解鎖再處理。')
 
@@ -198,9 +221,13 @@ def decide(shift, approved, actor=None, allow_change=False):
     line_holiday.notify_employee(shift, approved)
 
     if approved:
-        return True, (f'{name} {shift.source_date.month}/{shift.source_date.day} 的假'
-                      f'已改到 {shift.target_date.month}/{shift.target_date.day}，'
-                      f'原本那天改算平日')
+        src = f'{shift.source_date.month}/{shift.source_date.day}'
+        if shift.target_date:
+            return True, (f'{name} {src} 的假已改到 '
+                          f'{shift.target_date.month}/{shift.target_date.day}，'
+                          f'原本那天改算平日')
+        return True, (f'{name} {src} 的假已核准調移，'
+                      f'{shift.deadline.month}/{shift.deadline.day} 前要排定')
     return True, f'{name} 的調移申請已拒絕，那天維持國定假日'
 
 
@@ -222,15 +249,114 @@ def month_view(emp, today=None):
         'mine': [
             {'pk': s.pk,
              'source': f'{s.source_date.month}/{s.source_date.day}',
-             'target': f'{s.target_date.month}/{s.target_date.day}',
-             'target_iso': s.target_date.isoformat(),
+             'target': (f'{s.target_date.month}/{s.target_date.day}'
+                        if s.target_date else ''),
+             'target_iso': s.target_date.isoformat() if s.target_date else '',
+             'deadline': s.deadline.isoformat(),
              'deadline_label': f'{s.deadline.month}/{s.deadline.day}',
              'status': s.status,
              'status_label': s.get_status_display(),
+             'state': s.state(today),
+             'state_label': STATE_LABEL.get(s.state(today), s.get_status_display()),
              'can_change': (s.status in (HolidayShift.STATUS_PENDING,
                                          HolidayShift.STATUS_APPROVED)
-                            and s.target_date > today),
+                            and not s.used_on
+                            and (s.target_date is None or s.target_date > today)),
+             'days_to_deadline': s.days_to_deadline(today),
              'days_left': s.days_left(today)}
             for s in shifts
         ],
     }
+
+
+# ───────────────────── 扣打的下場 ─────────────────────
+
+def settle_elapsed(today=None):
+    """排定的日子過了之後，決定那張扣打的下場。回傳 (已休, 當天仍上班的).
+
+    真的沒來上班 → 記成已休，這張扣打結束。
+    那天還是來上班了 → 不自動還他一天，也不自動加錢：那天已經算國定假日
+    §39 加倍了，再補一天是老闆的決定，不是系統的。這裡只負責標出來，
+    讓它出現在待處理事項上，不要靜靜過去。
+    """
+    from ..models import AttendanceRecord
+    today = today or timezone.localdate()
+
+    rested, worked = [], []
+    for s in HolidayShift.objects.filter(
+            status=HolidayShift.STATUS_APPROVED, used_on__isnull=True,
+            target_date__isnull=False, target_date__lt=today
+    ).select_related('employee__user'):
+        punched = AttendanceRecord.objects.filter(
+            employee=s.employee, timestamp__date=s.target_date).exists()
+        if punched:
+            worked.append(s)
+            continue
+        s.used_on = s.target_date
+        s.save(update_fields=['used_on'])
+        rested.append(s)
+    return rested, worked
+
+
+def worked_on_swap_day(today=None):
+    """排定日已過、那天卻有打卡、而且還沒被處理掉的扣打。
+
+    這是「假沒放到」的唯一入口，老闆要在這裡決定補不補。
+    """
+    from ..models import AttendanceRecord
+    today = today or timezone.localdate()
+    rows = []
+    for s in HolidayShift.objects.filter(
+            status=HolidayShift.STATUS_APPROVED, used_on__isnull=True,
+            target_date__isnull=False, target_date__lt=today
+    ).select_related('employee__user').order_by('target_date'):
+        if AttendanceRecord.objects.filter(
+                employee=s.employee, timestamp__date=s.target_date).exists():
+            rows.append(s)
+    return rows
+
+
+def open_credits(today=None, overdue_only=False):
+    """還在員工手上的扣打。overdue_only 只要已經逾期的。"""
+    today = today or timezone.localdate()
+    qs = HolidayShift.objects.filter(
+        status=HolidayShift.STATUS_APPROVED, used_on__isnull=True
+    ).select_related('employee__user')
+    if overdue_only:
+        qs = qs.filter(deadline__lt=today)
+    return list(qs.order_by('deadline'))
+
+
+def release(shift, actor=None):
+    """把排定清掉，扣打回到「還沒排」—— 老闆決定補他一天時用。"""
+    from ..models import AuditLog
+    if shift.used_on:
+        return False, '這天已經結算成已休了。'
+    old = shift.target_date
+    shift.target_date = None
+    shift.save(update_fields=['target_date'])
+    AuditLog.objects.create(
+        actor=actor if (actor and actor.is_authenticated) else None,
+        action='update', target_model='HolidayShift', target_id=shift.pk,
+        changes={'employee': shift.employee.employee_id,
+                 'target_date': {'from': str(old), 'to': None},
+                 'why': '調休日當天仍出勤，扣打退回重排'},
+    )
+    name = shift.employee.user.get_full_name() or shift.employee.user.username
+    return True, f'{name} 的調休扣打已退回，期限內可以重新排'
+
+
+def mark_used(shift, actor=None):
+    """老闆認定那天就算休掉了（例如他只來一下下）。"""
+    from ..models import AuditLog
+    if shift.used_on:
+        return False, '已經是已休了。'
+    shift.used_on = shift.target_date or timezone.localdate()
+    shift.save(update_fields=['used_on'])
+    AuditLog.objects.create(
+        actor=actor if (actor and actor.is_authenticated) else None,
+        action='update', target_model='HolidayShift', target_id=shift.pk,
+        changes={'employee': shift.employee.employee_id,
+                 'used_on': str(shift.used_on), 'why': '老闆認定已休'},
+    )
+    return True, '已標記為休掉了'

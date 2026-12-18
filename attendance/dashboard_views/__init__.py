@@ -27,7 +27,7 @@ from .leave_views import (
     leave_request_list, leave_request_approve, leave_request_deny,
     pending_items, missed_punch_void, shift_delete_api,
     overtime_approve, overtime_deny, overtime_window_toggle, dispute_handle,
-    holiday_shift_decide, holiday_shift_change,
+    holiday_shift_decide, holiday_shift_change, holiday_shift_resolve,
 )
 from .analytics_views import (
     analytics_attendance, analytics_delivery, analytics_customer,
@@ -50,7 +50,7 @@ __all__ = [
     'missed_punch_void', 'shift_delete_api',
     'overtime_approve', 'overtime_deny', 'overtime_window_toggle', 'dispute_handle',
     'overtime_review', 'overtime_batch',
-    'holiday_shift_decide', 'holiday_shift_change',
+    'holiday_shift_decide', 'holiday_shift_change', 'holiday_shift_resolve',
     'maintenance',
     'salary_settle', 'salary_unlock', 'payslip', 'overtime_decide',
     'analytics_attendance', 'analytics_delivery', 'analytics_customer',
