@@ -17,7 +17,7 @@ from linebot.v3.messaging import (
     FlexMessage,
     FlexContainer,
 )
-from .base import get_today_status, get_work_hours
+from .base import get_today_status, get_work_hours, require_superuser
 from .delivery_views import _get_avg_stop_minutes, _build_prediction
 
 
@@ -275,6 +275,7 @@ def index(request):
 
 
 @login_required
+@require_superuser
 def add_record(request):
     """管理員補打卡（新增一筆 AttendanceRecord）"""
     VALID_TYPES = dict(AttendanceRecord.RECORD_TYPE_CHOICES)
@@ -403,6 +404,10 @@ def daily_records(request):
             pass
 
     # ── POST：整批儲存 ────────────────────────────────────
+    if request.method == 'POST' and employee and not request.user.is_superuser:
+        messages.error(request, '只有系統管理員可以修改打卡紀錄')
+        return redirect(f"{request.path}?employee_id={employee.pk}&date={date_str}")
+
     if request.method == 'POST' and employee:
         saved_labels  = []
         error_labels  = []

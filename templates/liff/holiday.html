@@ -1,0 +1,213 @@
+<!DOCTYPE html>
+<html lang="zh-Hant">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>國定假日調休</title>
+<script src="https://static.line-scdn.net/liff/edge/2/sdk.js"></script>
+<style>
+  :root {
+    --cream: #F5F0E8; --ink: #1a1a1a; --muted: #8A8A8A; --line: #ECE6DC;
+    --amber: #9C8428; --red: #B0382A; --green: #4A7C59;
+  }
+  * { box-sizing: border-box; -webkit-tap-highlight-color: transparent; }
+  body {
+    margin: 0; background: var(--cream); color: var(--ink);
+    font-family: -apple-system, BlinkMacSystemFont, 'Noto Sans TC', sans-serif;
+    padding-bottom: 32px;
+  }
+  header { padding: 14px 16px 10px; }
+  header h1 { margin: 0; font-size: 17px; font-weight: 700; }
+  header .who { font-size: 12px; color: var(--muted); margin-top: 2px; }
+
+  h2 { font-size: 12px; color: var(--muted); font-weight: 600;
+       letter-spacing: .08em; margin: 18px 16px 8px; }
+
+  .card { background: #fff; margin: 0 12px 10px; border: 1px solid var(--line);
+          border-radius: 14px; padding: 14px; }
+  .row { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; }
+  .d  { font-size: 16px; font-weight: 700; }
+  .wk { font-size: 12px; color: var(--muted); }
+  .nm { font-size: 12px; color: var(--muted); }
+  .due { font-size: 12px; color: var(--muted); margin-top: 4px; }
+  .arrow { color: #CFCFCB; }
+
+  .chip { font-size: 11px; padding: 2px 8px; border-radius: 999px; white-space: nowrap; }
+  .c-pending  { background:#FAF3DE; color:#6B5A14; }
+  .c-approved { background:#E4EDE4; color:#2F3B2F; }
+  .c-denied   { background:#F1F1F0; color:#8A8A8A; }
+  .c-soon     { background:#F6E4E0; color:#8C2C1F; }
+
+  button, .btn {
+    font-family: inherit; font-size: 14px; border-radius: 10px;
+    border: 1px solid var(--line); background: #fff; color: var(--ink);
+    padding: 9px 14px; cursor: pointer;
+  }
+  .primary { background: var(--ink); color: #fff; border-color: var(--ink); }
+  .mt { margin-top: 10px; }
+  input[type=date] {
+    font-family: inherit; font-size: 16px; padding: 9px 10px;
+    border: 1px solid var(--line); border-radius: 10px; background: #fff;
+    width: 100%; color: var(--ink);
+  }
+  .notice { margin: 0 12px 10px; padding: 12px 14px; border-radius: 12px;
+            font-size: 13px; line-height: 1.6; }
+  .info { background: #fff; border: 1px solid var(--line); color: var(--muted); }
+  .warn { background: #F6E4E0; color: #7A2A20; }
+  .foot { font-size: 12px; color: var(--muted); line-height: 1.7;
+          margin: 18px 16px 0; }
+</style>
+</head>
+<body>
+
+<header>
+  <h1>國定假日調休</h1>
+  <div class="who" id="who">載入中…</div>
+</header>
+
+<div id="msg"></div>
+
+<h2>可以調休的假日</h2>
+<div id="holidays"></div>
+
+<h2>我的調休</h2>
+<div id="mine"></div>
+
+<p class="foot" id="foot"></p>
+
+<script>
+const LIFF_ID = "{{ liff_id }}";
+let UID = null, DATA = null;
+
+function esc(s) {
+  return String(s == null ? '' : s).replace(/[&<>"']/g,
+    c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+}
+function note(text, cls) {
+  document.getElementById('msg').innerHTML =
+    `<div class="notice ${cls || 'info'}">${esc(text)}</div>`;
+}
+function post(url, body) {
+  return fetch(url, {
+    method: 'POST', headers: {'Content-Type': 'application/json'},
+    body: JSON.stringify(Object.assign({line_user_id: UID}, body)),
+  }).then(r => r.json());
+}
+
+function render() {
+  const hs = document.getElementById('holidays');
+  if (!DATA.holidays.length) {
+    hs.innerHTML = '<div class="notice info">目前沒有可以調休的國定假日。</div>';
+  } else {
+    hs.innerHTML = DATA.holidays.map(h => `
+      <div class="card">
+        <div class="row">
+          <span class="d">${esc(h.label)}</span>
+          <span class="wk">${esc(h.weekday)}</span>
+          <span class="nm">${esc(h.name)}</span>
+        </div>
+        <div class="due">最晚可以調到 ${esc(h.deadline_label)}</div>
+        <div class="mt">
+          <input type="date" id="t-${esc(h.date)}" max="${esc(h.deadline)}">
+          <button class="primary mt" style="width:100%"
+                  onclick="submit('${esc(h.date)}')">送出調休申請</button>
+          <button class="mt" style="width:100%"
+                  onclick="submit('${esc(h.date)}', true)">先不指定，之後再排</button>
+        </div>
+      </div>`).join('');
+  }
+
+  const mine = document.getElementById('mine');
+  if (!DATA.mine.length) {
+    mine.innerHTML = '<div class="notice info">還沒有調休紀錄。</div>';
+    return;
+  }
+  mine.innerHTML = DATA.mine.map(m => {
+    const cls = m.status === 'approved' ? 'c-approved'
+              : m.status === 'pending'  ? 'c-pending' : 'c-denied';
+    const soon = (m.state === 'overdue')
+      ? `<span class="chip c-soon">逾期</span>`
+      : (m.state === 'unscheduled' && m.days_to_deadline <= 14)
+      ? `<span class="chip c-soon">剩 ${m.days_to_deadline} 天</span>`
+      : (m.state === 'scheduled' && m.days_left >= 0 && m.days_left <= 7)
+      ? `<span class="chip c-soon">還有 ${m.days_left} 天</span>` : '';
+    const change = m.can_change ? `
+        <div class="mt">
+          <input type="date" id="c-${m.pk}" value="${esc(m.target_iso)}"
+                 max="${esc(m.deadline)}">
+          <button class="mt" style="width:100%"
+                  onclick="change(${m.pk})">${m.target ? '改成這天' : '排在這天'}</button>
+          ${m.target ? `<button class="mt" style="width:100%"
+                  onclick="clearDate(${m.pk})">取消排定</button>` : ''}
+        </div>` : '';
+    return `
+      <div class="card">
+        <div class="row">
+          <span class="d">${esc(m.source)}</span>
+          <span class="arrow">→</span>
+          <span class="d">${m.target ? esc(m.target) : '還沒排'}</span>
+          <span class="chip ${cls}">${esc(m.state_label)}</span>
+          ${soon}
+        </div>
+        <div class="due">最晚 ${esc(m.deadline_label)}</div>
+        ${change}
+      </div>`;
+  }).join('');
+}
+
+function submit(source, later) {
+  const el = document.getElementById('t-' + source);
+  if (!later && (!el || !el.value)) {
+    note('請先選一個要放假的日子，或按「先不指定」', 'warn'); return;
+  }
+  post('/liff/holiday/submit/', {source: source, target: later ? '' : el.value})
+    .then(r => {
+      if (!r.ok) { note(r.error || '送出失敗', 'warn'); return; }
+      note(r.message, 'info');
+      load();
+    })
+    .catch(() => note('連線失敗，請再試一次', 'warn'));
+}
+
+function clearDate(pk) { sendChange(pk, ''); }
+function change(pk) {
+  const el = document.getElementById('c-' + pk);
+  if (!el || !el.value) return;
+  sendChange(pk, el.value);
+}
+function sendChange(pk, target) {
+  post('/liff/holiday/change/', {pk: pk, target: target})
+    .then(r => {
+      if (!r.ok) { note(r.error || '改不了', 'warn'); return; }
+      note(r.message, 'info');
+      load();
+    })
+    .catch(() => note('連線失敗，請再試一次', 'warn'));
+}
+
+function load() {
+  return post('/liff/holiday/list/', {}).then(r => {
+    if (!r.ok) { note(r.error || '載入失敗', 'warn'); return; }
+    DATA = r;
+    document.getElementById('who').textContent = r.name;
+    document.getElementById('foot').textContent =
+      `國定假日調到別天放，原本那天要正常上班（平日工資），` +
+      `調到的那天不用上班、工資照給。最多可以調 ${r.months} 個月內。`;
+    render();
+  });
+}
+
+(async () => {
+  try {
+    await liff.init({liffId: LIFF_ID});
+    if (!liff.isLoggedIn()) { liff.login(); return; }
+    const profile = await liff.getProfile();
+    UID = profile.userId;
+    await load();
+  } catch (e) {
+    note('無法取得 LINE 身分，請從 LINE 裡面開啟這個頁面。', 'warn');
+  }
+})();
+</script>
+</body>
+</html>

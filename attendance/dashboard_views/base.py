@@ -17,6 +17,37 @@ def require_group(*group_names):
     return decorator
 
 
+def require_superuser(view_func):
+    """只有 superuser 能改打卡紀錄，其他人看得到但改不了。
+
+    打卡是算錢的源頭 —— 改一個時間就改掉工時、加班、薪水。原本這些端點
+    只有 @login_required，任何有帳號的員工都能改自己或別人的打卡。
+
+    回 JSON 的端點要回 JSON，不然前端的 fetch 會拿到一頁 403 HTML，
+    畫面上只看得到「儲存失敗」，不知道是權限問題。
+    """
+    from functools import wraps
+
+    @wraps(view_func)
+    def wrapper(request, *args, **kwargs):
+        if not request.user.is_authenticated:
+            from django.contrib.auth.views import redirect_to_login
+            return redirect_to_login(request.get_full_path())
+        if request.user.is_superuser:
+            return view_func(request, *args, **kwargs)
+        wants_json = (
+            request.headers.get('x-requested-with') == 'XMLHttpRequest'
+            or 'application/json' in request.headers.get('accept', '')
+            or request.headers.get('x-csrftoken') is not None
+        )
+        if wants_json:
+            from django.http import JsonResponse
+            return JsonResponse(
+                {'ok': False, 'error': '只有系統管理員可以修改打卡紀錄'}, status=403)
+        raise PermissionDenied
+    return wrapper
+
+
 def get_today_status():
     """
     回傳今日所有員工的出勤狀態。

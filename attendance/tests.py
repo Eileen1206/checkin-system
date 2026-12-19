@@ -3789,6 +3789,466 @@ class OvertimeFilingThresholdTest(TestCase):
         self.assertIn('未滿 30 分鐘', overtime.no_days_reason(self.emp))
 
 
+class HolidayShiftTest(TestCase):
+    """國定假日調移（§37）：假日挪到別天，錢跟著日別走
+
+    2026/11 的設定：11/12（四）是國定假日，員工週一到週五上班。
+    調到 11/19（四）放。
+    """
+
+    def setUp(self):
+        from datetime import time as _time
+        from attendance.models import Holiday
+        cache.clear()
+        self.emp = Employee.objects.create(
+            user=User.objects.create_user(username='hs1', first_name='移', last_name='調'),
+            employee_id='HS1', department='內勤',
+            employment_type='hourly', hourly_rate=200,
+            work_start_time=_time(9, 0), work_end_time=_time(18, 0),
+            work_days='0,1,2,3,4')
+        self.src = date(2026, 11, 12)          # 週四，國定假日
+        self.dst = date(2026, 11, 19)          # 週四，一般工作日
+        Holiday.objects.create(date=self.src, name='測試假日')
+        self.today = date(2026, 11, 2)
+
+    def _work(self, d, out_h=18, out_m=0):
+        for kind, hm in (('clock_in', (9, 0)), ('break_start', (12, 0)),
+                         ('break_end', (13, 0)), ('clock_out', (out_h, out_m))):
+            AttendanceRecord.objects.create(
+                employee=self.emp, record_type=kind,
+                timestamp=timezone.make_aware(datetime(d.year, d.month, d.day, *hm)),
+                latitude=0, longitude=0, is_valid=True, distance_meters=0)
+
+    def _approve(self):
+        from attendance.utils import holiday_shift as hs
+        shift, msg = hs.apply_for(self.emp, self.src, self.dst, today=self.today)
+        self.assertIsNotNone(shift, msg)
+        ok, _m = hs.decide(shift, True, actor=None)
+        self.assertTrue(ok)
+        return shift
+
+    def _cls(self, d):
+        from attendance.utils import payroll
+        return payroll.overtime_minutes(self.emp, d)[0]
+
+    # --- 日別 ---
+
+    def test_before_approval_nothing_moves(self):
+        self.assertEqual(self._cls(self.src), '國定假日')
+        self.assertEqual(self._cls(self.dst), '平日')
+
+    def test_after_approval_the_two_days_swap(self):
+        self._approve()
+        self.assertEqual(self._cls(self.src), '平日')
+        self.assertEqual(self._cls(self.dst), '國定假日')
+
+    def test_a_pending_request_does_not_move_anything_yet(self):
+        from attendance.utils import holiday_shift as hs
+        hs.apply_for(self.emp, self.src, self.dst, today=self.today)
+        self.assertEqual(self._cls(self.src), '國定假日')
+        self.assertEqual(self._cls(self.dst), '平日')
+
+    def test_denied_leaves_the_holiday_alone(self):
+        from attendance.utils import holiday_shift as hs
+        shift, _ = hs.apply_for(self.emp, self.src, self.dst, today=self.today)
+        hs.decide(shift, False, actor=None)
+        self.assertEqual(self._cls(self.src), '國定假日')
+
+    # --- 錢 ---
+
+    def test_working_the_moved_holiday_is_paid_as_a_normal_day(self):
+        """調移之後那天就是平日：8 小時沒有加班費"""
+        from attendance.dashboard_views.base import calculate_salary
+        self._approve()
+        self._work(self.src)                      # 9-18，扣午休 8 小時
+        r = calculate_salary(self.emp, 2026, 11, live=True)
+        row = [x for x in r['day_detail'] if x['date'] == self.src][0]
+        self.assertEqual(row['cls'], '平日')
+        self.assertEqual(row['base_amount'], 1600)
+        self.assertEqual(row['ot_amount'], 0)
+
+    def test_without_the_shift_the_same_day_would_be_doubled(self):
+        """對照：沒調移的話同樣 8 小時是 §39 加倍"""
+        from attendance.dashboard_views.base import calculate_salary
+        from attendance.models import OvertimeRequest
+        from attendance.utils import payroll
+        self._work(self.src)
+        cls, minutes = payroll.overtime_minutes(self.emp, self.src)
+        OvertimeRequest.objects.create(
+            employee=self.emp, date=self.src, day_class=cls,
+            detected_minutes=minutes, minutes=minutes, source='admin',
+            status=OvertimeRequest.STATUS_APPROVED, processed_at=timezone.now())
+        r = calculate_salary(self.emp, 2026, 11, live=True)
+        row = [x for x in r['day_detail'] if x['date'] == self.src][0]
+        self.assertEqual(row['cls'], '國定假日')
+        self.assertEqual(row['ot_amount'], 8 * 200 * 2)
+
+    def test_working_the_swap_day_is_doubled(self):
+        """調休日被排班的話是 §39 加倍 —— 錢沒少，但假沒放到"""
+        from attendance.models import OvertimeRequest
+        from attendance.utils import payroll
+        self._approve()
+        self._work(self.dst)
+        cls, minutes = payroll.overtime_minutes(self.emp, self.dst)
+        self.assertEqual(cls, '國定假日')
+        self.assertEqual(minutes, 480)            # 整日都算加班時數
+
+    # --- 規則 ---
+
+    def test_target_must_be_a_working_day(self):
+        from attendance.utils import holiday_shift as hs
+        sat = date(2026, 11, 21)
+        ok, reason = hs.can_target(self.emp, self.src, sat, self.today)
+        self.assertFalse(ok)
+        self.assertIn('本來就不用上班', reason)
+
+    def test_target_cannot_be_past_the_deadline(self):
+        from attendance.utils import holiday_shift as hs
+        ok, reason = hs.can_target(self.emp, self.src, date(2027, 3, 4), self.today)
+        self.assertFalse(ok)
+        self.assertIn('最晚', reason)
+
+    def test_deadline_is_two_months_out(self):
+        from attendance.utils import holiday_shift as hs
+        self.assertEqual(hs.deadline_for(self.src), date(2027, 1, 12))
+        # 月底要收斂，不能跑出 2/31
+        self.assertEqual(hs.deadline_for(date(2026, 12, 31)), date(2027, 2, 28))
+
+    def test_cannot_move_a_holiday_twice(self):
+        from attendance.utils import holiday_shift as hs
+        self._approve()
+        shift, msg = hs.apply_for(self.emp, self.src, date(2026, 11, 26),
+                                  today=self.today)
+        self.assertIsNone(shift)
+        self.assertIn('已經申請過', msg)
+
+    def test_a_locked_month_blocks_it(self):
+        from attendance.models import PayrollRecord
+        from attendance.utils import holiday_shift as hs
+        PayrollRecord.objects.create(employee=self.emp, year=2026, month=11, locked=True)
+        shift, msg = hs.apply_for(self.emp, self.src, self.dst, today=self.today)
+        self.assertIsNone(shift)
+        self.assertIn('鎖定', msg)
+
+    def test_changing_the_swap_day_moves_the_holiday_with_it(self):
+        from attendance.utils import holiday_shift as hs
+        shift = self._approve()
+        ok, _msg = hs.change_target(shift, date(2026, 11, 26), today=self.today)
+        self.assertTrue(ok)
+        self.assertEqual(self._cls(self.dst), '平日')
+        self.assertEqual(self._cls(date(2026, 11, 26)), '國定假日')
+
+    def test_a_swap_day_that_already_passed_cannot_be_changed(self):
+        from attendance.utils import holiday_shift as hs
+        shift = self._approve()
+        ok, reason = hs.change_target(shift, date(2026, 11, 26),
+                                      today=date(2026, 11, 20))
+        self.assertFalse(ok)
+        self.assertIn('已經過了', reason)
+
+    def test_eligible_list_skips_holidays_on_a_day_off(self):
+        """假日落在他本來就不上班的日子，沒有班可以調"""
+        from attendance.models import Holiday
+        from attendance.utils import holiday_shift as hs
+        Holiday.objects.create(date=date(2026, 11, 22), name='週日假日')   # 週日
+        got = {x['date'] for x in hs.eligible_holidays(self.emp, self.today)}
+        self.assertIn(self.src, got)
+        self.assertNotIn(date(2026, 11, 22), got)
+
+
+class HolidayShiftCreditTest(TestCase):
+    """調休是一天「扣打」，不是預約
+
+    期限內自由排、自由改、也可以先不排。真正要防的是「排定那天又來上班」：
+    那天已經照 §39 加倍，錢沒少，但假沒放到 —— 不自動還、也不自動加錢，
+    標出來讓老闆決定。
+    """
+
+    def setUp(self):
+        from datetime import time as _time
+        from attendance.models import Holiday
+        cache.clear()
+        self.emp = Employee.objects.create(
+            user=User.objects.create_user(username='hc1', first_name='打', last_name='扣'),
+            employee_id='HC1', department='內勤',
+            employment_type='hourly', hourly_rate=200,
+            work_start_time=_time(9, 0), work_end_time=_time(18, 0),
+            work_days='0,1,2,3,4')
+        self.src = date(2026, 11, 12)          # 週四，國定假日
+        Holiday.objects.create(date=self.src, name='測試假日')
+        self.today = date(2026, 11, 2)
+
+    def _credit(self, target=None):
+        from attendance.utils import holiday_shift as hs
+        shift, msg = hs.apply_for(self.emp, self.src, target, today=self.today)
+        self.assertIsNotNone(shift, msg)
+        hs.decide(shift, True, actor=None)
+        shift.refresh_from_db()
+        return shift
+
+    def _punch(self, d):
+        for kind, hm in (('clock_in', (9, 0)), ('clock_out', (18, 0))):
+            AttendanceRecord.objects.create(
+                employee=self.emp, record_type=kind,
+                timestamp=timezone.make_aware(datetime(d.year, d.month, d.day, *hm)),
+                latitude=0, longitude=0, is_valid=True, distance_meters=0)
+
+    # --- 扣打本身 ---
+
+    def test_approving_an_unscheduled_credit_notifies_without_crashing(self):
+        """沒排日期時通知不能去讀 target_date —— 綁了 LINE 的員工會炸"""
+        from attendance.utils import holiday_shift as hs
+        self.emp.line_user_id = 'Uhc'
+        self.emp.save(update_fields=['line_user_id'])
+        shift, _m = hs.apply_for(self.emp, self.src, None, today=self.today)
+        with patch('attendance.utils.line_push.push') as pushed:
+            ok, _msg = hs.decide(shift, True, actor=None)
+        self.assertTrue(ok)
+        text = str(pushed.call_args)
+        self.assertIn('有一天假可以放', text)
+        self.assertIn('1/12', text)            # 期限要講出來
+
+    def test_a_credit_can_exist_without_a_date(self):
+        shift = self._credit()
+        self.assertIsNone(shift.target_date)
+        self.assertEqual(shift.state(self.today), 'unscheduled')
+        self.assertTrue(shift.is_open)
+
+    def test_an_unscheduled_credit_does_not_make_any_day_a_holiday(self):
+        """只有原本那天變上班日，還沒排的扣打不會讓別天變假日"""
+        from attendance.utils import payroll
+        self._credit()
+        self.assertEqual(payroll.overtime_minutes(self.emp, self.src)[0], '平日')
+        self.assertEqual(
+            payroll.overtime_minutes(self.emp, date(2026, 11, 19))[0], '平日')
+
+    def test_placing_it_later_makes_that_day_a_holiday(self):
+        from attendance.utils import holiday_shift as hs, payroll
+        shift = self._credit()
+        ok, _m = hs.change_target(shift, date(2026, 11, 19), today=self.today)
+        self.assertTrue(ok)
+        self.assertEqual(
+            payroll.overtime_minutes(self.emp, date(2026, 11, 19))[0], '國定假日')
+
+    def test_it_can_be_unplaced_again(self):
+        from attendance.utils import holiday_shift as hs, payroll
+        shift = self._credit(date(2026, 11, 19))
+        ok, _m = hs.change_target(shift, None, today=self.today)
+        self.assertTrue(ok)
+        shift.refresh_from_db()
+        self.assertIsNone(shift.target_date)
+        self.assertEqual(
+            payroll.overtime_minutes(self.emp, date(2026, 11, 19))[0], '平日')
+
+    def test_the_whole_two_month_window_is_available(self):
+        from attendance.utils import holiday_shift as hs
+        shift = self._credit()
+        # 期限是 2027/1/12，1/7（週四）在範圍內
+        ok, _m = hs.change_target(shift, date(2027, 1, 7), today=self.today)
+        self.assertTrue(ok)
+        # 1/14 已經超過
+        ok2, reason = hs.change_target(shift, date(2027, 1, 14), today=self.today)
+        self.assertFalse(ok2)
+        self.assertIn('最晚', reason)
+
+    # --- 排定日過了之後 ---
+
+    def test_resting_on_the_day_closes_the_credit(self):
+        from attendance.utils import holiday_shift as hs
+        shift = self._credit(date(2026, 11, 19))
+        rested, worked = hs.settle_elapsed(today=date(2026, 11, 20))
+        self.assertEqual([s.pk for s in rested], [shift.pk])
+        self.assertEqual(worked, [])
+        shift.refresh_from_db()
+        self.assertEqual(shift.used_on, date(2026, 11, 19))
+        self.assertEqual(shift.state(date(2026, 11, 20)), 'used')
+        self.assertFalse(shift.is_open)
+
+    def test_working_that_day_leaves_it_open_for_the_boss(self):
+        """不自動還、也不自動加錢 —— 標出來給老闆決定"""
+        from attendance.utils import holiday_shift as hs
+        shift = self._credit(date(2026, 11, 19))
+        self._punch(date(2026, 11, 19))
+        rested, worked = hs.settle_elapsed(today=date(2026, 11, 20))
+        self.assertEqual(rested, [])
+        self.assertEqual([s.pk for s in worked], [shift.pk])
+        shift.refresh_from_db()
+        self.assertIsNone(shift.used_on)       # 沒被自動結掉
+        self.assertTrue(shift.is_open)
+        self.assertIn(shift.pk,
+                      [x.pk for x in hs.worked_on_swap_day(date(2026, 11, 20))])
+
+    def test_boss_can_hand_the_day_back(self):
+        from attendance.utils import holiday_shift as hs
+        shift = self._credit(date(2026, 11, 19))
+        self._punch(date(2026, 11, 19))
+        hs.settle_elapsed(today=date(2026, 11, 20))
+        ok, _m = hs.release(shift, actor=None)
+        self.assertTrue(ok)
+        shift.refresh_from_db()
+        self.assertIsNone(shift.target_date)
+        self.assertEqual(shift.state(date(2026, 11, 20)), 'unscheduled')
+
+    def test_boss_can_call_it_taken(self):
+        from attendance.utils import holiday_shift as hs
+        shift = self._credit(date(2026, 11, 19))
+        self._punch(date(2026, 11, 19))
+        hs.settle_elapsed(today=date(2026, 11, 20))
+        ok, _m = hs.mark_used(shift, actor=None)
+        self.assertTrue(ok)
+        shift.refresh_from_db()
+        self.assertFalse(shift.is_open)
+
+    # --- 逾期 ---
+
+    def test_an_unused_credit_does_not_vanish_at_the_deadline(self):
+        """期限過了也不會消失，也不會自動折現 —— 一直留著吵老闆"""
+        from attendance.utils import holiday_shift as hs
+        shift = self._credit()
+        after = date(2027, 1, 20)              # 期限 1/12 之後
+        self.assertEqual(shift.state(after), 'overdue')
+        self.assertTrue(shift.is_open)
+        overdue = hs.open_credits(after, overdue_only=True)
+        self.assertEqual([s.pk for s in overdue], [shift.pk])
+
+    def test_a_used_credit_stops_showing_up(self):
+        from attendance.utils import holiday_shift as hs
+        shift = self._credit(date(2026, 11, 19))
+        hs.settle_elapsed(today=date(2026, 11, 20))
+        self.assertEqual(hs.open_credits(date(2027, 1, 20), overdue_only=True), [])
+
+
+class PunchEditPermissionTest(TestCase):
+    """改打卡只有 superuser，其他人看得到改不了
+
+    打卡是算錢的源頭 —— 改一個時間就改掉工時、加班、薪水。原本這些端點
+    只有 @login_required，任何有帳號的員工都能改自己或別人的打卡。
+    """
+
+    def setUp(self):
+        from datetime import time as _time
+        from django.contrib.auth.models import Group
+        cache.clear()
+        self.emp = Employee.objects.create(
+            user=User.objects.create_user(username='pe1', first_name='卡', last_name='打'),
+            employee_id='PE1', department='內勤',
+            employment_type='hourly', hourly_rate=200,
+            work_start_time=_time(9, 0), work_end_time=_time(18, 0),
+            work_days='0,1,2,3,4')
+        self.d = date(2026, 11, 3)
+        self.rec = AttendanceRecord.objects.create(
+            employee=self.emp, record_type='clock_in',
+            timestamp=timezone.make_aware(datetime(2026, 11, 3, 9, 0)),
+            latitude=0, longitude=0, is_valid=True, distance_meters=0)
+
+        User.objects.create_user('root', password='pass12345',
+                                 is_staff=True, is_superuser=True)
+        boss = User.objects.create_user('mgr', password='pass12345', is_staff=True)
+        g, _ = Group.objects.get_or_create(name='admin')
+        boss.groups.add(g)
+        User.objects.create_user('worker', password='pass12345')
+
+    def _as(self, who):
+        c = Client()
+        self.assertTrue(c.login(username=who, password='pass12345'))
+        return c
+
+    def _time_now(self):
+        self.rec.refresh_from_db()
+        return timezone.localtime(self.rec.timestamp).strftime('%H:%M')
+
+    # --- 改 ---
+
+    def test_superuser_can_edit(self):
+        r = self._as('root').post(f'/reports/record/{self.rec.pk}/edit/', {'time': '10:30'})
+        self.assertEqual(r.status_code, 200)
+        self.assertTrue(r.json()['ok'])
+        self.assertEqual(self._time_now(), '10:30')
+
+    def test_admin_group_cannot_edit(self):
+        """admin 群組看得到薪資、審得了加班，但改不了打卡"""
+        r = self._as('mgr').post(f'/reports/record/{self.rec.pk}/edit/', {'time': '10:30'})
+        self.assertEqual(r.status_code, 403)
+        self.assertEqual(self._time_now(), '09:00')
+
+    def test_a_plain_employee_account_cannot_edit(self):
+        r = self._as('worker').post(f'/reports/record/{self.rec.pk}/edit/', {'time': '10:30'})
+        self.assertEqual(r.status_code, 403)
+        self.assertEqual(self._time_now(), '09:00')
+
+    def test_anonymous_is_redirected_not_allowed(self):
+        r = Client().post(f'/reports/record/{self.rec.pk}/edit/', {'time': '10:30'})
+        self.assertIn(r.status_code, (302, 403))
+        self.assertEqual(self._time_now(), '09:00')
+
+    # --- 刪 ---
+
+    def test_admin_group_cannot_delete(self):
+        r = self._as('mgr').post(f'/reports/record/{self.rec.pk}/delete/')
+        self.assertEqual(r.status_code, 403)
+        self.assertTrue(AttendanceRecord.objects.filter(pk=self.rec.pk).exists())
+
+    def test_superuser_can_delete(self):
+        r = self._as('root').post(f'/reports/record/{self.rec.pk}/delete/')
+        self.assertEqual(r.status_code, 200)
+        self.assertFalse(AttendanceRecord.objects.filter(pk=self.rec.pk).exists())
+
+    # --- 補登 ---
+
+    def test_admin_group_cannot_open_the_add_page(self):
+        self.assertEqual(self._as('mgr').get('/dashboard/attendance/add-record/').status_code, 403)
+
+    def test_admin_group_cannot_post_a_new_punch(self):
+        before = AttendanceRecord.objects.count()
+        r = self._as('mgr').post('/dashboard/attendance/add-record/', {
+            'employee_id': self.emp.pk, 'date': '2026-11-03',
+            'record_type': 'clock_out', 'time': '18:00'})
+        self.assertEqual(r.status_code, 403)
+        self.assertEqual(AttendanceRecord.objects.count(), before)
+
+    def test_admin_group_cannot_save_the_daily_sheet(self):
+        """一次補四張的那頁：看得到，但存不進去"""
+        c = self._as('mgr')
+        self.assertEqual(
+            c.get('/dashboard/attendance/daily-records/',
+                  {'employee_id': self.emp.pk, 'date': '2026-11-03'}).status_code, 200)
+        before = AttendanceRecord.objects.count()
+        c.post('/dashboard/attendance/daily-records/', {
+            'employee_id': self.emp.pk, 'date': '2026-11-03', 'clock_out': '18:00'})
+        self.assertEqual(AttendanceRecord.objects.count(), before)
+
+    # --- 畫面 ---
+
+    def test_non_superuser_sees_the_times_but_no_edit_buttons(self):
+        html = self._as('mgr').get(
+            f'/dashboard/salary/{self.emp.pk}/detail/?year=2026&month=11').content.decode()
+        self.assertIn('09:00', html)          # 看得到
+        self.assertNotIn('openEdit(', html)   # 但沒有按鈕
+
+    def test_superuser_still_gets_the_buttons(self):
+        html = self._as('root').get(
+            f'/dashboard/salary/{self.emp.pk}/detail/?year=2026&month=11').content.decode()
+        self.assertIn('openEdit(', html)
+
+    def test_the_weekly_grid_is_read_only_without_superuser(self):
+        """週表的格子點得開（要看打卡），但存／刪的機關不能給他"""
+        html = self._as('mgr').get('/reports/weekly/').content.decode()
+        self.assertIn('const CAN_EDIT   = false', html)
+        self.assertIn('唯讀', html)
+
+    def test_the_weekly_grid_is_editable_for_superuser(self):
+        html = self._as('root').get('/reports/weekly/').content.decode()
+        self.assertIn('const CAN_EDIT   = true', html)
+
+    def test_the_report_page_hides_the_pencils(self):
+        # 要選到人跟月份，逐日列表才會出現
+        q = {'employee_id': self.emp.pk, 'year': 2026, 'month': 11}
+        self.assertNotIn('onclick="openEdit(',
+                         self._as('mgr').get('/reports/', q).content.decode())
+        self.assertIn('onclick="openEdit(',
+                      self._as('root').get('/reports/', q).content.decode())
+
+
 class DayTypePayDifferenceTest(TestCase):
     """四種日別的加班費差異 —— 工時一樣，金額差在日別。
 

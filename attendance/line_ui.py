@@ -94,6 +94,23 @@ def text(content, size='sm', color=COLOR_INK, weight=None):
 
 
 def bubble(title, color, body_contents, footer_buttons):
+    # 空的 footer box 不合法，LINE 會退件 —— 沒有按鈕就整個不要放
+    if not footer_buttons:
+        return {
+            'type': 'bubble',
+            'header': {
+                'type': 'box', 'layout': 'vertical', 'backgroundColor': color,
+                'paddingAll': '14px',
+                'contents': [
+                    {'type': 'text', 'text': title, 'color': '#FFFFFF',
+                     'size': 'lg', 'weight': 'bold'},
+                ],
+            },
+            'body': {
+                'type': 'box', 'layout': 'vertical', 'spacing': 'sm',
+                'contents': body_contents,
+            },
+        }
     return {
         'type': 'bubble',
         'header': {

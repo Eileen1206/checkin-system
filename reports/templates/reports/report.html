@@ -197,25 +197,25 @@
             {% if day.clock_in %}
               <span class="inline-flex items-center gap-1 bg-emerald-50 text-emerald-700 rounded-lg px-2 py-0.5">
                 ▶ {{ day.clock_in }}
-                {% if is_admin %}<button type="button" onclick="openEdit({{ day.clock_in_id }}, '{{ day.clock_in }}')" class="ml-0.5 text-gray-300 hover:text-gray-500 leading-none">✎</button>{% endif %}
+                {% if can_edit_punch %}<button type="button" onclick="openEdit({{ day.clock_in_id }}, '{{ day.clock_in }}')" class="ml-0.5 text-gray-300 hover:text-gray-500 leading-none">✎</button>{% endif %}
               </span>
             {% endif %}
             {% if day.break_start %}
               <span class="inline-flex items-center gap-1 bg-yellow-50 text-yellow-600 rounded-lg px-2 py-0.5">
                 ⏸ {{ day.break_start }}
-                {% if is_admin %}<button type="button" onclick="openEdit({{ day.break_start_id }}, '{{ day.break_start }}')" class="ml-0.5 text-gray-300 hover:text-gray-500 leading-none">✎</button>{% endif %}
+                {% if can_edit_punch %}<button type="button" onclick="openEdit({{ day.break_start_id }}, '{{ day.break_start }}')" class="ml-0.5 text-gray-300 hover:text-gray-500 leading-none">✎</button>{% endif %}
               </span>
             {% endif %}
             {% if day.break_end %}
               <span class="inline-flex items-center gap-1 bg-yellow-50 text-yellow-600 rounded-lg px-2 py-0.5">
                 ▶ {{ day.break_end }}
-                {% if is_admin %}<button type="button" onclick="openEdit({{ day.break_end_id }}, '{{ day.break_end }}')" class="ml-0.5 text-gray-300 hover:text-gray-500 leading-none">✎</button>{% endif %}
+                {% if can_edit_punch %}<button type="button" onclick="openEdit({{ day.break_end_id }}, '{{ day.break_end }}')" class="ml-0.5 text-gray-300 hover:text-gray-500 leading-none">✎</button>{% endif %}
               </span>
             {% endif %}
             {% if day.clock_out %}
               <span class="inline-flex items-center gap-1 bg-blue-50 text-blue-600 rounded-lg px-2 py-0.5">
                 ■ {{ day.clock_out }}
-                {% if is_admin %}<button type="button" onclick="openEdit({{ day.clock_out_id }}, '{{ day.clock_out }}')" class="ml-0.5 text-gray-300 hover:text-gray-500 leading-none">✎</button>{% endif %}
+                {% if can_edit_punch %}<button type="button" onclick="openEdit({{ day.clock_out_id }}, '{{ day.clock_out }}')" class="ml-0.5 text-gray-300 hover:text-gray-500 leading-none">✎</button>{% endif %}
               </span>
             {% endif %}
             {# 國定假日 #}
@@ -258,7 +258,7 @@
               <span class="text-xs text-amber-600 bg-amber-100 rounded-lg px-2 py-0.5">缺午休結束</span>
             {% endif %}
 
-            {% if is_admin %}
+            {% if can_edit_punch %}
               <button type="button"
                 onclick="openAdd('{{ day.date|date:'Y-m-d' }}')"
                 class="text-xs text-white bg-gray-400 hover:bg-gray-600 rounded-lg px-2 py-0.5 transition-colors leading-none font-bold"

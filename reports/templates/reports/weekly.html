@@ -245,6 +245,7 @@
 </div>
 
 <script>
+const CAN_EDIT   = {% if user.is_superuser %}true{% else %}false{% endif %};
 const EDIT_URL   = "{% url 'reports:edit_record' 0 %}";
 const DELETE_URL = "{% url 'reports:delete_record' 0 %}";
 const ADD_URL    = "{% url 'dashboard:add_record' %}";
@@ -262,7 +263,8 @@ function showMsg(t) {
 function openDay(cell, empId, empName, dateStr) {
   curEmp = empId; curDate = dateStr;
   document.getElementById('dayTitle').textContent = empName;
-  document.getElementById('daySub').textContent = dateStr + '　改時間或補登，存檔後會重新計算';
+  document.getElementById('daySub').textContent = dateStr +
+    (CAN_EDIT ? '　改時間或補登，存檔後會重新計算' : '　唯讀 —— 只有系統管理員可以修改打卡');
   document.getElementById('dayMsg').classList.add('hidden');
 
   const punches = JSON.parse(cell.dataset.punches || '[]');
@@ -273,14 +275,16 @@ function openDay(cell, empId, empName, dateStr) {
     row.className = 'flex items-center gap-2';
     row.innerHTML = `
       <span class="w-14 text-xs text-gray-500 shrink-0">${p.label}</span>
-      <input type="time" value="${p.time || ''}"
+      <input type="time" value="${p.time || ''}" ${CAN_EDIT ? '' : 'disabled'}
              class="flex-1 px-2 py-1.5 border border-gray-200 rounded-lg text-sm">
-      <button class="px-2.5 py-1.5 bg-gray-900 text-white rounded-lg text-xs shrink-0">存</button>
-      ${p.id ? '<button class="px-2 py-1.5 border border-gray-200 text-gray-400 rounded-lg text-xs shrink-0">刪</button>' : ''}`;
+      ${CAN_EDIT ? '<button class="px-2.5 py-1.5 bg-gray-900 text-white rounded-lg text-xs shrink-0">存</button>' : ''}
+      ${CAN_EDIT && p.id ? '<button class="px-2 py-1.5 border border-gray-200 text-gray-400 rounded-lg text-xs shrink-0">刪</button>' : ''}`;
     const input = row.querySelector('input');
     const btns = row.querySelectorAll('button');
-    btns[0].onclick = () => saveSlot(p, input.value);
-    if (p.id) btns[1].onclick = () => deleteSlot(p);
+    if (CAN_EDIT) {
+      btns[0].onclick = () => saveSlot(p, input.value);
+      if (p.id) btns[1].onclick = () => deleteSlot(p);
+    }
     box.appendChild(row);
   }
   document.getElementById('dayModal').classList.remove('hidden');

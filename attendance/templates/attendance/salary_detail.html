@@ -208,12 +208,18 @@
         <td class="px-2 py-2.5 text-center">
           {% with p=x.punches|dict_get:slot.key %}
           {% if p %}
+            {% if user.is_superuser %}
             <button type="button" onclick="openEdit({{ p.id }}, '{{ p.time }}')"
               class="px-1.5 py-0.5 rounded-md text-gray-700 hover:bg-gray-100">{{ p.time }}</button>
-          {% else %}
+            {% else %}
+            <span class="px-1.5 py-0.5 text-gray-700">{{ p.time }}</span>
+            {% endif %}
+          {% elif user.is_superuser %}
             <button type="button"
               onclick="openAdd('{{ x.date|date:'Y-m-d' }}', '{{ slot.key }}', '{{ slot.label }}')"
               class="px-1.5 py-0.5 rounded-md text-gray-300 hover:text-gray-600 hover:bg-gray-100">＋</button>
+          {% else %}
+            <span class="px-1.5 py-0.5 text-gray-300">—</span>
           {% endif %}
           {% endwith %}
         </td>
@@ -283,7 +289,8 @@
   </div>
 </div>
 
-<!-- 修改打卡時間 -->
+{% if user.is_superuser %}
+<!-- 修改打卡時間（只有系統管理員看得到；沒有權限的連這段程式都不會收到）-->
 <div id="editModal" class="hidden fixed inset-0 bg-black/40 z-50 flex items-center justify-center p-4">
   <div class="bg-white rounded-2xl shadow-xl p-6 w-72">
     <h3 class="text-sm font-semibold text-gray-700 mb-4">✎ 修改打卡時間</h3>
@@ -392,6 +399,7 @@ function openAdd(dateStr, recordType, label) {
 }
 function closeAdd() { document.getElementById('addModal').classList.add('hidden'); }
 </script>
+{% endif %}
 {% endif %}
 
 {% endblock %}
