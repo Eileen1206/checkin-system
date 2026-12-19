@@ -263,8 +263,9 @@ function showMsg(t) {
 function openDay(cell, empId, empName, dateStr) {
   curEmp = empId; curDate = dateStr;
   document.getElementById('dayTitle').textContent = empName;
+  // 沒權限的人不另外解釋 —— 沒有按鈕本來就看得出來
   document.getElementById('daySub').textContent = dateStr +
-    (CAN_EDIT ? '　改時間或補登，存檔後會重新計算' : '　唯讀 —— 只有系統管理員可以修改打卡');
+    (CAN_EDIT ? '　改時間或補登，存檔後會重新計算' : '');
   document.getElementById('dayMsg').classList.add('hidden');
 
   const punches = JSON.parse(cell.dataset.punches || '[]');

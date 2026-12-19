@@ -4234,7 +4234,8 @@ class PunchEditPermissionTest(TestCase):
         """週表的格子點得開（要看打卡），但存／刪的機關不能給他"""
         html = self._as('mgr').get('/reports/weekly/').content.decode()
         self.assertIn('const CAN_EDIT   = false', html)
-        self.assertIn('唯讀', html)
+        # 不解釋為什麼不能改 —— 沒有按鈕本來就看得出來
+        self.assertNotIn('唯讀', html)
 
     def test_the_weekly_grid_is_editable_for_superuser(self):
         html = self._as('root').get('/reports/weekly/').content.decode()
