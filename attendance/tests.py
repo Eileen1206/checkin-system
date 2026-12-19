@@ -4230,6 +4230,24 @@ class PunchEditPermissionTest(TestCase):
             f'/dashboard/salary/{self.emp.pk}/detail/?year=2026&month=11').content.decode()
         self.assertIn('openEdit(', html)
 
+    def test_the_weekly_grid_is_read_only_without_superuser(self):
+        """週表的格子點得開（要看打卡），但存／刪的機關不能給他"""
+        html = self._as('mgr').get('/reports/weekly/').content.decode()
+        self.assertIn('const CAN_EDIT   = false', html)
+        self.assertIn('唯讀', html)
+
+    def test_the_weekly_grid_is_editable_for_superuser(self):
+        html = self._as('root').get('/reports/weekly/').content.decode()
+        self.assertIn('const CAN_EDIT   = true', html)
+
+    def test_the_report_page_hides_the_pencils(self):
+        # 要選到人跟月份，逐日列表才會出現
+        q = {'employee_id': self.emp.pk, 'year': 2026, 'month': 11}
+        self.assertNotIn('onclick="openEdit(',
+                         self._as('mgr').get('/reports/', q).content.decode())
+        self.assertIn('onclick="openEdit(',
+                      self._as('root').get('/reports/', q).content.decode())
+
 
 class DayTypePayDifferenceTest(TestCase):
     """四種日別的加班費差異 —— 工時一樣，金額差在日別。
