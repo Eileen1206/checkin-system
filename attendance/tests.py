@@ -4118,6 +4118,119 @@ class HolidayShiftCreditTest(TestCase):
         self.assertEqual(hs.open_credits(date(2027, 1, 20), overdue_only=True), [])
 
 
+class PunchEditPermissionTest(TestCase):
+    """改打卡只有 superuser，其他人看得到改不了
+
+    打卡是算錢的源頭 —— 改一個時間就改掉工時、加班、薪水。原本這些端點
+    只有 @login_required，任何有帳號的員工都能改自己或別人的打卡。
+    """
+
+    def setUp(self):
+        from datetime import time as _time
+        from django.contrib.auth.models import Group
+        cache.clear()
+        self.emp = Employee.objects.create(
+            user=User.objects.create_user(username='pe1', first_name='卡', last_name='打'),
+            employee_id='PE1', department='內勤',
+            employment_type='hourly', hourly_rate=200,
+            work_start_time=_time(9, 0), work_end_time=_time(18, 0),
+            work_days='0,1,2,3,4')
+        self.d = date(2026, 11, 3)
+        self.rec = AttendanceRecord.objects.create(
+            employee=self.emp, record_type='clock_in',
+            timestamp=timezone.make_aware(datetime(2026, 11, 3, 9, 0)),
+            latitude=0, longitude=0, is_valid=True, distance_meters=0)
+
+        User.objects.create_user('root', password='pass12345',
+                                 is_staff=True, is_superuser=True)
+        boss = User.objects.create_user('mgr', password='pass12345', is_staff=True)
+        g, _ = Group.objects.get_or_create(name='admin')
+        boss.groups.add(g)
+        User.objects.create_user('worker', password='pass12345')
+
+    def _as(self, who):
+        c = Client()
+        self.assertTrue(c.login(username=who, password='pass12345'))
+        return c
+
+    def _time_now(self):
+        self.rec.refresh_from_db()
+        return timezone.localtime(self.rec.timestamp).strftime('%H:%M')
+
+    # --- 改 ---
+
+    def test_superuser_can_edit(self):
+        r = self._as('root').post(f'/reports/record/{self.rec.pk}/edit/', {'time': '10:30'})
+        self.assertEqual(r.status_code, 200)
+        self.assertTrue(r.json()['ok'])
+        self.assertEqual(self._time_now(), '10:30')
+
+    def test_admin_group_cannot_edit(self):
+        """admin 群組看得到薪資、審得了加班，但改不了打卡"""
+        r = self._as('mgr').post(f'/reports/record/{self.rec.pk}/edit/', {'time': '10:30'})
+        self.assertEqual(r.status_code, 403)
+        self.assertEqual(self._time_now(), '09:00')
+
+    def test_a_plain_employee_account_cannot_edit(self):
+        r = self._as('worker').post(f'/reports/record/{self.rec.pk}/edit/', {'time': '10:30'})
+        self.assertEqual(r.status_code, 403)
+        self.assertEqual(self._time_now(), '09:00')
+
+    def test_anonymous_is_redirected_not_allowed(self):
+        r = Client().post(f'/reports/record/{self.rec.pk}/edit/', {'time': '10:30'})
+        self.assertIn(r.status_code, (302, 403))
+        self.assertEqual(self._time_now(), '09:00')
+
+    # --- 刪 ---
+
+    def test_admin_group_cannot_delete(self):
+        r = self._as('mgr').post(f'/reports/record/{self.rec.pk}/delete/')
+        self.assertEqual(r.status_code, 403)
+        self.assertTrue(AttendanceRecord.objects.filter(pk=self.rec.pk).exists())
+
+    def test_superuser_can_delete(self):
+        r = self._as('root').post(f'/reports/record/{self.rec.pk}/delete/')
+        self.assertEqual(r.status_code, 200)
+        self.assertFalse(AttendanceRecord.objects.filter(pk=self.rec.pk).exists())
+
+    # --- 補登 ---
+
+    def test_admin_group_cannot_open_the_add_page(self):
+        self.assertEqual(self._as('mgr').get('/dashboard/attendance/add-record/').status_code, 403)
+
+    def test_admin_group_cannot_post_a_new_punch(self):
+        before = AttendanceRecord.objects.count()
+        r = self._as('mgr').post('/dashboard/attendance/add-record/', {
+            'employee_id': self.emp.pk, 'date': '2026-11-03',
+            'record_type': 'clock_out', 'time': '18:00'})
+        self.assertEqual(r.status_code, 403)
+        self.assertEqual(AttendanceRecord.objects.count(), before)
+
+    def test_admin_group_cannot_save_the_daily_sheet(self):
+        """一次補四張的那頁：看得到，但存不進去"""
+        c = self._as('mgr')
+        self.assertEqual(
+            c.get('/dashboard/attendance/daily-records/',
+                  {'employee_id': self.emp.pk, 'date': '2026-11-03'}).status_code, 200)
+        before = AttendanceRecord.objects.count()
+        c.post('/dashboard/attendance/daily-records/', {
+            'employee_id': self.emp.pk, 'date': '2026-11-03', 'clock_out': '18:00'})
+        self.assertEqual(AttendanceRecord.objects.count(), before)
+
+    # --- 畫面 ---
+
+    def test_non_superuser_sees_the_times_but_no_edit_buttons(self):
+        html = self._as('mgr').get(
+            f'/dashboard/salary/{self.emp.pk}/detail/?year=2026&month=11').content.decode()
+        self.assertIn('09:00', html)          # 看得到
+        self.assertNotIn('openEdit(', html)   # 但沒有按鈕
+
+    def test_superuser_still_gets_the_buttons(self):
+        html = self._as('root').get(
+            f'/dashboard/salary/{self.emp.pk}/detail/?year=2026&month=11').content.decode()
+        self.assertIn('openEdit(', html)
+
+
 class DayTypePayDifferenceTest(TestCase):
     """四種日別的加班費差異 —— 工時一樣，金額差在日別。
 

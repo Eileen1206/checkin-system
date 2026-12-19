@@ -11,7 +11,7 @@ from django.views.decorators.http import require_POST
 
 from attendance.models import AttendanceRecord, AuditLog, Employee, Holiday, LeaveRecord
 from attendance.utils import punch_check
-from attendance.dashboard_views.base import scheduled_times
+from attendance.dashboard_views.base import require_superuser, scheduled_times
 
 
 def _holiday_map(year, month):
@@ -189,6 +189,8 @@ def report(request):
     next_dt = date(year, month, days_in_month if month_data else 28) + timedelta(days=1)
 
     is_admin = request.user.is_superuser or request.user.groups.filter(name__in=['admin', 'finance']).exists()
+    # 看得到 ≠ 改得了：打卡是算錢的源頭，只有 superuser 能動
+    can_edit_punch = request.user.is_superuser
 
     return render(request, 'reports/report.html', {
         'employees':       employees,
@@ -205,6 +207,7 @@ def report(request):
         'today':           today,
         'weekday_names':   ['一', '二', '三', '四', '五', '六', '日'],
         'is_admin':        is_admin,
+        'can_edit_punch':  can_edit_punch,
         'missed':          missed,
     })
 
@@ -336,6 +339,7 @@ def _audit(request, action, record, changes):
 
 
 @login_required
+@require_superuser
 @require_POST
 def edit_record(request, pk):
     """管理員修改打卡時間（AJAX）"""
@@ -364,6 +368,7 @@ def edit_record(request, pk):
 
 
 @login_required
+@require_superuser
 @require_POST
 def delete_record(request, pk):
     """管理員刪除誤打的打卡紀錄（AJAX）。

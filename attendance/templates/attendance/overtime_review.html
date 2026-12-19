@@ -167,17 +167,23 @@
           <div class="ot-punch text-sm text-gray-600">
             {% for p in dp.punch_list %}
               {% if p.time %}
+                {% if user.is_superuser %}
                 <button type="button" onclick="editPunch({{ p.id }}, '{{ p.time }}')"
                         class="px-1 rounded hover:bg-gray-100">{{ p.time }}</button>
-              {% else %}
+                {% else %}<span class="px-1">{{ p.time }}</span>{% endif %}
+              {% elif user.is_superuser %}
                 <button type="button"
                         onclick="addPunch('{{ dp.employee.pk }}', '{{ dp.date|date:'Y-m-d' }}', '{{ p.key }}', '{{ p.label }}')"
                         class="ot-miss hover:text-gray-700">{{ p.label }}</button>
+              {% else %}
+                <span class="ot-miss">{{ p.label }}</span>
               {% endif %}
               {% if not forloop.last %}<span class="text-gray-200 mx-0.5">·</span>{% endif %}
             {% endfor %}
           </div>
+          {% if user.is_superuser %}
           <span class="text-xs text-gray-300">← 點時間可改，點虛線框可補登</span>
+          {% endif %}
           <div class="flex-1"></div>
           <button type="button" onclick="openDispute({{ dp.pk }}, 'resolve', '{{ dp.employee.user.get_full_name|default:dp.employee.user.username|escapejs }}', '{{ dp.date|date:'n/j' }}')"
                   class="px-3 py-1.5 rounded-xl bg-gray-900 text-white text-xs hover:bg-gray-700">已處理・回覆</button>
