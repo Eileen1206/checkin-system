@@ -16,6 +16,59 @@ def _liff_url():
     return f'https://liff.line.me/{liff_id}' if liff_id else ''
 
 
+def _pending_url():
+    """老闆端的待處理事項。SITE_URL 沒設成正式網址就不給按鈕。"""
+    site = getattr(settings, 'SITE_URL', '').rstrip('/')
+    return f'{site}/dashboard/pending/' if site.startswith('https://') else ''
+
+
+def _manager_footer():
+    url = _pending_url()
+    return [line_ui.uri_button('開待處理事項', url, style='secondary')] if url else []
+
+
+# ───────────────────── 員工端入口 ─────────────────────
+
+def _entry_card(lead):
+    """跟加班卡片同一個原則：只講有幾天可以處理，細節在網頁上。"""
+    footer = [line_ui.uri_button('🗓 開啟調休', _liff_url(), COLOR)]
+    return line_ui.flex('國定假日調休', line_ui.bubble(
+        '國定假日調休', COLOR,
+        [line_ui.text(lead, size='md', weight='bold')], footer))
+
+
+def start(employee, line_user_id):
+    """「調休」的入口：一張卡、一顆開網頁的按鈕。
+
+    先把「有幾天可以申請、手上還有幾天沒休掉」算出來 —— 點開網頁才發現
+    沒事可做很浪費時間，而手上有假快到期的話更該在卡片上就看到。
+    """
+    from linebot.v3.messaging import TextMessage
+    from django.utils import timezone
+
+    from .models import HolidayShift
+    from .utils import holiday_shift as hs
+
+    if not _liff_url():
+        return [TextMessage(text='調休申請網頁還沒設定好，請聯絡管理員。')]
+
+    today = timezone.localdate()
+    can_apply = len(hs.eligible_holidays(employee, today=today))
+    held = list(HolidayShift.objects.filter(
+        employee=employee, status=HolidayShift.STATUS_APPROVED,
+        used_on__isnull=True).order_by('deadline'))
+
+    parts = []
+    if can_apply:
+        parts.append(f'有 {can_apply} 天國定假日可以申請調移')
+    if held:
+        due = held[0].deadline
+        parts.append(f'手上有 {len(held)} 天假還沒休，最近一天 '
+                     f'{due.month}/{due.day} 到期')
+    return [_entry_card('，'.join(parts) if parts
+                        else '目前沒有可以調移的國定假日')]
+
+
 def notify_manager(shift):
     """送審通知老闆。同一筆只送一次。"""
     manager_id = getattr(settings, 'MANAGER_LINE_USER_ID', '')
@@ -30,7 +83,7 @@ def notify_manager(shift):
         line_ui.text('核准後原本那天算平日，調休日當天不要排他班。',
                      size='xs', color=line_ui.COLOR_MUTED),
     ]
-    footer = [line_ui.button('開待處理事項', 'action=hs_open_pending', style='secondary')]
+    footer = _manager_footer()
     return line_push.push_once(
         manager_id,
         [line_ui.flex(f'{name} 申請調休', line_ui.bubble('國定假日調移', COLOR, body, footer))],
@@ -101,7 +154,8 @@ def remind_manager_overdue(shifts, today):
     week = today.isocalendar()[:2]
     return line_push.push_once(
         manager_id,
-        [line_ui.flex('調休逾期', line_ui.bubble('國定假日調休', COLOR, body, []))],
+        [line_ui.flex('調休逾期', line_ui.bubble(
+            '國定假日調休', COLOR, body, _manager_footer()))],
         dedupe_key=f'hs_overdue_{week[0]}_{week[1]}',
         ttl=14 * 24 * 3600)
 

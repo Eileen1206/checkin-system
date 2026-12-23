@@ -37,6 +37,15 @@ else:
     SECURE_CONTENT_TYPE_NOSNIFF  = True          # 防止 MIME type sniffing
     X_FRAME_OPTIONS              = 'DENY'        # 禁止 iframe 嵌入（防點擊劫持）
 
+# Django 預設是 same-origin，跨網域請求一律不帶 Referer。地圖圖磚
+# （OSM、CARTO）就是靠 Referer 認出是哪個網站在用的 —— 沒有的話 OSM 當成
+# 不明的 app 直接封鎖、CARTO 蓋上 API KEY REQUIRED 浮水印，整張地圖壞掉。
+#
+# strict-origin-when-cross-origin 只送出網域本身，不送路徑也不送查詢字串，
+# 所以 /dashboard/salary/?employee=3 這種帶員工資訊的網址不會外流；
+# 降級成 http 時則完全不送。這也是 Chrome／Firefox 自己的預設值。
+SECURE_REFERRER_POLICY = 'strict-origin-when-cross-origin'
+
 INSTALLED_APPS = [
     'django.contrib.admin',
     'django.contrib.auth',

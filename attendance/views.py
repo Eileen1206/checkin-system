@@ -2,7 +2,7 @@ from django.http import HttpResponse
 from django.views.decorators.csrf import csrf_exempt
 from django.conf import settings
 from django.shortcuts import get_object_or_404
-from . import line_leave, line_overtime
+from . import line_holiday, line_leave, line_overtime
 from .models import DeliveryTask, AttendanceRecord, LeaveRequest
 from django.utils import timezone
 from django.core.cache import cache
@@ -104,6 +104,13 @@ def _welcome_flex():
                             "contents": [
                                 {"type": "text", "text": "加班", "flex": 5, "size": "sm", "color": "#333333"},
                                 {"type": "text", "text": "開網頁申請，整月一次勾選", "flex": 8, "size": "sm", "color": "#888888", "wrap": True}
+                            ]
+                        },
+                        {
+                            "type": "box", "layout": "horizontal",
+                            "contents": [
+                                {"type": "text", "text": "調休", "flex": 5, "size": "sm", "color": "#333333"},
+                                {"type": "text", "text": "國定假日改到別天放", "flex": 8, "size": "sm", "color": "#888888", "wrap": True}
                             ]
                         },
                         {
@@ -244,11 +251,15 @@ def handle_postback(event):
             ))
         return
 
-    if action == 'ot_open_pending':
+    if action in ('ot_open_pending', 'hs_open_pending'):
+        site = getattr(settings, 'SITE_URL', '').rstrip('/')
+        text = ('請到後台的「待處理事項」逐筆處理。\n'
+                f'{site}/dashboard/pending/' if site.startswith('https://')
+                else '請到後台的「待處理事項」逐筆處理。')
         with ApiClient(configuration) as api_client:
             MessagingApi(api_client).reply_message(ReplyMessageRequest(
                 reply_token=event.reply_token,
-                messages=[TextMessage(text='請到後台的「待處理事項」逐筆處理。')]
+                messages=[TextMessage(text=text)]
             ))
         return
 
@@ -688,6 +699,8 @@ def _process_message(text, line_user_id):
             return line_leave.menu_message()
         elif text == '加班':
             return line_overtime.start(employee, line_user_id)
+        elif text == '調休':
+            return line_holiday.start(employee, line_user_id)
         elif text == '說明':
             return [FlexMessage(
                 alt_text='功能說明',

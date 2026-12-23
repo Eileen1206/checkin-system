@@ -113,18 +113,14 @@
 
 <link rel="stylesheet" href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css"/>
 <script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js"></script>
+{% include "attendance/_map_tiles.html" %}
 <script>
 const initLat  = parseFloat('{{ customer.lat|default:"23.5" }}') || 23.5;
 const initLng  = parseFloat('{{ customer.lng|default:"121.0" }}') || 121.0;
 const hasCoord = {{ customer.lat|yesno:"true,false" }} && {{ customer.lng|yesno:"true,false" }};
 
 const map = L.map('editMap').setView([initLat, initLng], hasCoord ? 16 : 8);
-// CARTO 的圖磚改成要 API key 了（圖上會蓋「API KEY REQUIRED」浮水印）。
-// 換成 OSM 官方圖磚：不用金鑰、不會過期，站上的座標修正頁本來就在用。
-L.tileLayer('https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png', {
-  maxZoom: 19,
-  attribution: '© OpenStreetMap contributors'
-}).addTo(map);
+addBaseLayer(map);
 
 const marker = L.marker([initLat, initLng], { draggable: true }).addTo(map);
 if (!hasCoord) marker.setOpacity(0);
