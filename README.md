@@ -149,8 +149,9 @@ Console → 你的 **LINE Login** channel → **LIFF** 分頁 → Add，一個�
 部署在 Railway 的話，環境變數在 **專案 → 點進該 service → Variables**
 分頁新增，存檔會自動觸發重新部署。
 
-`LIFF_OVERTIME_ID` 沒設的話，員工在 LINE 打「加班」只會看到
-「請聯絡管理員」—— 加班申請已經全部改由網頁受理，沒有別的管道。
+`LIFF_OVERTIME_ID`／`LIFF_HOLIDAY_ID` 沒設的話，員工在 LINE 打「加班」
+或「調休」只會看到「請聯絡管理員」—— 這兩件事都已經全部改由網頁受理，
+沒有別的管道。
 
 ---
 

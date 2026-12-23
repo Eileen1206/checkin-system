@@ -3959,6 +3959,116 @@ class HolidayShiftTest(TestCase):
         self.assertNotIn(date(2026, 11, 22), got)
 
 
+class HolidayShiftLineEntryTest(TestCase):
+    """員工怎麼走到調休頁
+
+    功能做完了但沒有入口，員工就只有在老闆核准的那一瞬間摸得到按鈕。
+    這裡釘住「打『調休』會拿到一張開得了網頁的卡」，以及卡片上那句話
+    講的是他現在該知道的事。
+    """
+
+    def setUp(self):
+        from datetime import time as _time
+        cache.clear()
+        self.uid = 'Uhs_entry'
+        self.emp = Employee.objects.create(
+            user=User.objects.create_user(username='hse1', first_name='口', last_name='入'),
+            employee_id='HSE1', department='內勤', line_user_id=self.uid,
+            employment_type='hourly', hourly_rate=200,
+            work_start_time=_time(9, 0), work_end_time=_time(18, 0),
+            work_days='0,1,2,3,4')
+        self.today = timezone.localdate()
+
+    def _weekday_ahead(self, n):
+        d, found = self.today, 0
+        while True:
+            d += timedelta(days=1)
+            if d.weekday() < 5:
+                found += 1
+                if found == n:
+                    return d
+
+    def _msg(self):
+        from attendance.views import _process_message
+        msgs = _process_message('調休', self.uid)
+        self.assertEqual(len(msgs), 1)
+        return str(msgs[0])
+
+    @override_settings(LIFF_HOLIDAY_ID='2000000000-hs')
+    def test_text_command_hands_over_a_link_to_the_page(self):
+        self.assertIn('liff.line.me/2000000000-hs', self._msg())
+
+    @override_settings(LIFF_HOLIDAY_ID='2000000000-hs')
+    def test_card_counts_the_holidays_he_could_still_move(self):
+        from attendance.models import Holiday
+        Holiday.objects.create(date=self._weekday_ahead(10), name='測試假日')
+        self.assertIn('1 天國定假日可以申請調移', self._msg())
+
+    @override_settings(LIFF_HOLIDAY_ID='2000000000-hs')
+    def test_card_warns_about_a_credit_he_has_not_taken(self):
+        """手上有假沒休掉才是真正會過期的東西，卡片上要看得到到期日。"""
+        from attendance.models import Holiday, HolidayShift
+        src = self._weekday_ahead(3)
+        Holiday.objects.create(date=src, name='測試假日')
+        due = src + timedelta(days=60)
+        HolidayShift.objects.create(
+            employee=self.emp, source_date=src, target_date=None,
+            deadline=due, status=HolidayShift.STATUS_APPROVED)
+        text = self._msg()
+        self.assertIn('手上有 1 天假還沒休', text)
+        self.assertIn(f'{due.month}/{due.day} 到期', text)
+
+    @override_settings(LIFF_HOLIDAY_ID='2000000000-hs')
+    def test_nothing_to_do_still_opens_the_page(self):
+        """沒事可做也讓他開得了網頁 —— 整月狀態在那邊看得到。"""
+        text = self._msg()
+        self.assertIn('沒有可以調移的國定假日', text)
+        self.assertIn('liff.line.me', text)
+
+    @override_settings(LIFF_HOLIDAY_ID='')
+    def test_without_a_liff_id_it_says_so_instead_of_a_dead_button(self):
+        self.assertIn('還沒設定好', self._msg())
+
+    @override_settings(SITE_URL='https://example.com')
+    def test_manager_card_links_straight_to_the_backend(self):
+        """老闆那張卡原本掛 hs_open_pending，沒有人接，按了沒反應。"""
+        from attendance import line_holiday
+        from attendance.models import Holiday, HolidayShift
+        src = self._weekday_ahead(3)
+        Holiday.objects.create(date=src, name='測試假日')
+        shift = HolidayShift.objects.create(
+            employee=self.emp, source_date=src, target_date=self._weekday_ahead(8),
+            deadline=src + timedelta(days=60))
+        with override_settings(MANAGER_LINE_USER_ID='Uboss'), \
+                patch('attendance.utils.line_push.push') as mock_push:
+            line_holiday.notify_manager(shift)
+        self.assertIn('https://example.com/dashboard/pending/',
+                      str(mock_push.call_args))
+
+    @override_settings(SITE_URL='http://localhost:8000')
+    def test_no_button_rather_than_a_localhost_link(self):
+        from attendance import line_holiday
+        self.assertEqual(line_holiday._manager_footer(), [])
+
+    @override_settings(SITE_URL='https://example.com')
+    def test_stale_hs_button_in_the_chat_history_still_answers(self):
+        """舊卡片翻得到，按下去不能毫無反應。"""
+        sent = []
+        with patch('attendance.views.ApiClient'), \
+                patch('attendance.views.MessagingApi') as mock_api:
+            mock_api.return_value.reply_message.side_effect = \
+                lambda req: sent.append(str(req))
+            from attendance.views import handle_postback
+            handle_postback(type('E', (), {
+                'source': type('S', (), {'user_id': 'Uboss'})(),
+                'postback': type('P', (), {'data': 'action=hs_open_pending',
+                                           'params': {}})(),
+                'reply_token': 'tok',
+            })())
+        self.assertEqual(len(sent), 1)
+        self.assertIn('https://example.com/dashboard/pending/', sent[0])
+
+
 class HolidayShiftCreditTest(TestCase):
     """調休是一天「扣打」，不是預約
 
