@@ -5445,6 +5445,50 @@ class MaintenanceWindowTest(TestCase):
         self.assertEqual(len(hits), 1, [q['sql'] for q in hits])
 
 
+class MapTileRefererTest(TestCase):
+    """地圖圖磚要有 Referer 才看得到
+
+    Django 預設 Referrer-Policy 是 same-origin —— 跨網域請求一律不帶
+    Referer。圖磚伺服器就是靠它認出哪個網站在用：OSM 會回一張
+    「Access blocked」把整張地圖蓋掉，CARTO 則蓋 API KEY REQUIRED。
+
+    這是個看不見的設定，改壞了要等有人打開地圖才會發現，所以釘住它。
+    """
+
+    def test_referrer_policy_lets_tile_servers_see_who_we_are(self):
+        from django.conf import settings
+        self.assertEqual(settings.SECURE_REFERRER_POLICY,
+                         'strict-origin-when-cross-origin')
+
+    def test_header_is_actually_sent(self):
+        resp = self.client.get('/healthz')
+        self.assertEqual(resp.headers.get('Referrer-Policy'),
+                         'strict-origin-when-cross-origin')
+
+    def test_only_the_origin_goes_out_never_the_path(self):
+        """路徑裡有員工編號、月份這些東西，不能跟著送到第三方。"""
+        from django.conf import settings
+        self.assertNotIn(settings.SECURE_REFERRER_POLICY,
+                         ('unsafe-url', 'no-referrer-when-downgrade', 'origin-when-cross-origin'))
+
+    def test_map_pages_do_not_hardcode_tile_urls(self):
+        """圖磚網址只能有一份 —— 散在各頁的話，下次要換又得改三個地方。"""
+        import pathlib
+        base = pathlib.Path(__file__).parent / 'templates' / 'attendance'
+        for name in ('delivery_plan.html', 'customer_edit.html',
+                     'location_correction_list.html'):
+            text = (base / name).read_text()
+            self.assertNotIn('L.tileLayer(', text, name)
+            self.assertIn('addBaseLayer(map', text, name)
+
+    def test_osm_subdomain_form_is_not_used_anywhere(self):
+        """a./b./c.tile.openstreetmap.org 已被 OSM 廢棄，用了會被擋。"""
+        import pathlib
+        root = pathlib.Path(__file__).parent.parent
+        for path in list(root.glob('*/templates/**/*.html')) + list(root.glob('templates/**/*.html')):
+            self.assertNotIn('{s}.tile.openstreetmap.org', path.read_text(), str(path))
+
+
 class HealthCheckTest(TestCase):
     """健康檢查：Railway 靠它決定新容器能不能接流量"""
 

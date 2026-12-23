@@ -93,6 +93,7 @@
 {% block extra_scripts %}
 <link rel="stylesheet" href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css">
 <script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js"></script>
+{% include "attendance/_map_tiles.html" %}
 <script>
 const corrections = [
   {% for c in corrections %}
@@ -112,7 +113,7 @@ corrections.forEach(function(c) {
   const el = document.getElementById('map-' + c.pk);
   if (!el) return;
   const map = L.map(el, { zoomControl: false, attributionControl: false }).setView([c.newLat, c.newLng], 17);
-  L.tileLayer('https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png').addTo(map);
+  addBaseLayer(map);
   // 新座標（綠）
   L.circleMarker([c.newLat, c.newLng], { radius: 8, color: '#16a34a', fillColor: '#22c55e', fillOpacity: 0.9 })
     .addTo(map).bindPopup('建議新位置');

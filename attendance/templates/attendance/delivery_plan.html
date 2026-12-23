@@ -97,6 +97,7 @@
 
 <link rel="stylesheet" href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css"/>
 <script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js"></script>
+{% include "attendance/_map_tiles.html" %}
 <script src="https://cdn.jsdelivr.net/npm/sortablejs@1.15.2/Sortable.min.js"></script>
 <script>
 const officeLat = {{ office_lat|default:'null' }};
@@ -106,11 +107,7 @@ let map = null;
 function initMap() {
   if (map) { map.remove(); map = null; }
   map = L.map('map');
-  // CARTO 的圖磚改成要 API key 了，換成不用金鑰的 OSM 官方圖磚
-  L.tileLayer('https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png', {
-    maxZoom: 19,
-    attribution: '© OpenStreetMap contributors'
-  }).addTo(map);
+  addBaseLayer(map);
 
   const points = [];
   if (officeLat && officeLng) {

@@ -1,0 +1,55 @@
+{% comment %}
+地圖底圖，三個地圖頁共用。
+
+免金鑰的圖磚服務說翻臉就翻臉（CARTO 改成要 API key、OSM 封鎖沒有 Referer
+的來源），所以這裡不把網址散在各個樣板裡 —— 要換只改這一個檔案。
+
+能不能用的關鍵不在這裡，在 settings 的 SECURE_REFERRER_POLICY：
+圖磚伺服器是靠 Referer 認出哪個網站在用的，不帶的話一律當成不明 app 擋掉。
+
+載不出來會自動換下一家，但這只救得了真的連不上的情況；被擋的時候對方
+回的是一張「Access blocked」的圖片，瀏覽器會當成正常圖片顯示，偵測不到。
+{% endcomment %}
+<script>
+(function () {
+  // 順序就是優先順序。OSM 用官方的單一網域寫法 —— a./b./c. 子網域已經
+  // 被 OSM 廢棄，繼續用本身就違反他們的使用政策。
+  var PROVIDERS = [
+    { url: 'https://tile.openstreetmap.org/{z}/{x}/{y}.png',
+      opts: { maxZoom: 19,
+              attribution: '© OpenStreetMap contributors' } },
+    { url: 'https://server.arcgisonline.com/ArcGIS/rest/services/World_Street_Map/MapServer/tile/{z}/{y}/{x}',
+      opts: { maxZoom: 19,
+              attribution: 'Tiles © Esri' } }
+  ];
+
+  window.addBaseLayer = function (map, extra) {
+    var current = null;
+
+    function use(n) {
+      var p = PROVIDERS[n];
+      var opts = {}, k;
+      for (k in p.opts) opts[k] = p.opts[k];
+      for (k in (extra || {})) opts[k] = extra[k];
+
+      var layer = L.tileLayer(p.url, opts);
+      var errors = 0, done = false;
+
+      layer.on('tileerror', function () {
+        // 一兩張失敗可能只是網路抖動，連續失敗才判定這家不能用
+        if (done || ++errors < 4 || n + 1 >= PROVIDERS.length) return;
+        done = true;
+        map.removeLayer(layer);
+        use(n + 1);
+      });
+      layer.on('load', function () { done = true; });   // 成功過就不再換
+
+      layer.addTo(map);
+      current = layer;
+    }
+
+    use(0);
+    return current;
+  };
+})();
+</script>
