@@ -106,8 +106,10 @@ let map = null;
 function initMap() {
   if (map) { map.remove(); map = null; }
   map = L.map('map');
-  L.tileLayer('https://{s}.basemaps.cartocdn.com/rastertiles/voyager/{z}/{x}/{y}{r}.png', {
-    attribution: '© OpenStreetMap contributors © CARTO'
+  // CARTO 的圖磚改成要 API key 了，換成不用金鑰的 OSM 官方圖磚
+  L.tileLayer('https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png', {
+    maxZoom: 19,
+    attribution: '© OpenStreetMap contributors'
   }).addTo(map);
 
   const points = [];

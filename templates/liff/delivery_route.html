@@ -367,19 +367,41 @@ function ensureConsent(uid, deviceInfo) {
 }
 
 /* ────────── 主流程 ────────── */
+// 任何一步都不能無限等 —— 卡住的轉圈沒人看得出哪裡壞了
+function withTimeout(promise, ms, what) {
+  return Promise.race([
+    promise,
+    new Promise((_, reject) =>
+      setTimeout(() => reject(new Error(what + '逾時，請重新開啟')), ms)),
+  ]);
+}
+
+// 回來的不是 JSON 就把真正的狀況講出來（302 導去登入頁、503 維護中…）
+async function readJson(res) {
+  const text = await res.text();
+  try {
+    return JSON.parse(text);
+  } catch (e) {
+    if (res.redirected) throw new Error('連線被導走了（HTTP ' + res.status + '），請重新開啟');
+    throw new Error('伺服器回應不是預期的格式（HTTP ' + res.status + '）');
+  }
+}
+
 async function main() {
-  await liff.init({ liffId: LIFF_ID });
+  if (!LIFF_ID) { showFull('⚙️', 'LIFF 尚未設定', '請聯絡管理員'); return; }
+  await withTimeout(liff.init({ liffId: LIFF_ID }), 15000, 'LIFF 初始化');
   if (!liff.isLoggedIn()) { liff.login(); return; }
 
-  const profile = await liff.getProfile();
+  const profile = await withTimeout(liff.getProfile(), 15000, '讀取 LINE 身分');
   lineUserId = profile.userId;
 
   // ── GPS 同意書確認（首次或改版時彈出）──
   const deviceInfo = navigator.userAgent.slice(0, 255);
   await ensureConsent(lineUserId, deviceInfo);
 
-  const res  = await fetch(`${API_TASKS}?line_user_id=${lineUserId}`);
-  const data = await res.json();
+  const res = await withTimeout(
+    fetch(`${API_TASKS}?line_user_id=${lineUserId}`), 20000, '載入今日任務');
+  const data = await readJson(res);
 
   if (!data.ok) { showFull('❌', '載入失敗', data.error); return; }
   if (!data.tasks.length) { showFull('📦', '今日無任務', '尚未安排送貨路線'); return; }

@@ -3321,7 +3321,10 @@ class LiffOvertimeTest(TestCase):
         self.assertEqual(row['hm'], '2小時')
 
     def test_days_outside_the_window_are_listed_but_not_filable(self):
-        d = self.today - timedelta(days=20)
+        # 70 天前一定過期：期限是次月 5 號，不管今天幾號都隔了兩個月以上。
+        # 原本寫 20 天，月初跑會落在上個月（已過期）、月底跑落在當月
+        # （還能申請），同一個測試會隨日期忽綠忽紅。
+        d = self._weekday_back(70)
         self._punch(d, 20)
         rows = {x['date']: x for x in self._list(year=d.year, month=d.month)['days']}
         row = rows.get(d.isoformat())
@@ -3362,7 +3365,7 @@ class LiffOvertimeTest(TestCase):
         self.assertEqual(self.OvertimeRequest.objects.get().minutes, 120)
 
     def test_out_of_range_days_are_rejected_with_a_reason(self):
-        d = self.today - timedelta(days=20)
+        d = self._weekday_back(70)          # 一定過期，理由見上一個測試
         self._punch(d, 20)
         r = self._submit([d.isoformat()])
         self.assertEqual(r['created'], [])
@@ -4248,6 +4251,66 @@ class PunchEditPermissionTest(TestCase):
                          self._as('mgr').get('/reports/', q).content.decode())
         self.assertIn('onclick="openEdit(',
                       self._as('root').get('/reports/', q).content.decode())
+
+
+class IdleTimeoutScopeTest(TestCase):
+    """閒置逾時只能踢後台，不能波及員工端與刷卡機
+
+    判斷依據是「這個瀏覽器有沒有帶後台 session」，不是「這個網址要不要
+    登入」。老闆在店內電腦登過後台，半小時後那台機器上的刷卡全部變成
+    302，而且是靜靜失敗的 —— 沒有人會發現打卡沒進去。
+    """
+
+    def setUp(self):
+        cache.clear()
+        User.objects.create_user('boss_it', password='pass12345',
+                                 is_staff=True, is_superuser=True)
+
+    def _stale_client(self):
+        """登入後把 last_activity 調到很久以前。"""
+        import time as _time
+        from attendance.middleware import SESSION_KEY
+        c = Client()
+        self.assertTrue(c.login(username='boss_it', password='pass12345'))
+        s = c.session
+        s[SESSION_KEY] = int(_time.time()) - 99999
+        s.save()
+        return c
+
+    def test_the_dashboard_still_gets_kicked_out(self):
+        r = self._stale_client().get('/dashboard/')
+        self.assertEqual(r.status_code, 302)
+        self.assertIn('timeout=1', r['Location'])
+
+    def test_liff_pages_are_not_redirected(self):
+        self.assertEqual(
+            self._stale_client().get('/liff/delivery/?task_id=1').status_code, 200)
+
+    def test_liff_apis_are_not_redirected(self):
+        r = self._stale_client().post(
+            '/liff/delivery/complete/', json.dumps({}),
+            content_type='application/json')
+        self.assertEqual(r.status_code, 200)
+
+    def test_the_rfid_kiosk_keeps_working(self):
+        """店內電腦登過後台也不能讓刷卡變成 302"""
+        r = self._stale_client().post('/dashboard/rfid/checkin/',
+                                      {'rfid_uid': 'ABC123'})
+        self.assertEqual(r.status_code, 200)
+
+    def test_healthz_is_never_redirected(self):
+        self.assertEqual(self._stale_client().get('/healthz').status_code, 200)
+
+    def test_an_exempt_path_does_not_keep_the_session_alive(self):
+        """看板一直輪詢的話，不能因此把老闆的 session 永遠續命"""
+        import time as _time
+        from attendance.middleware import SESSION_KEY
+        c = self._stale_client()
+        before = c.session[SESSION_KEY]
+        c.get('/healthz')
+        self.assertEqual(c.session.get(SESSION_KEY), before)
+        # 後台一碰就該被踢
+        self.assertEqual(c.get('/dashboard/').status_code, 302)
 
 
 class DayTypePayDifferenceTest(TestCase):
