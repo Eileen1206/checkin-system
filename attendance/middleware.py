@@ -15,8 +15,24 @@ SESSION_KEY = 'last_activity'
 #
 # 只靠 SESSION_COOKIE_AGE 的話，cookie 過期後使用者會被默默踢回登入頁，
 # 不知道發生什麼事。這裡自己記 last_activity，才能明確告訴他「因閒置過久
-# 已自動登出」。只對已登入的請求作用 —— LINE webhook、LIFF API、RFID
-# 端點都是未登入的 csrf_exempt view，不受影響。
+# 已自動登出」。
+#
+# 原本以為「LIFF、webhook、RFID 都是未登入的請求，不受影響」—— 那是錯的。
+# 判斷依據是「這個瀏覽器有沒有帶後台的 session cookie」，不是「這個網址
+# 需不需要登入」。老闆在同一台機器登過後台，之後：
+#   LIFF 頁面  → 員工收到的連結在他手機上沒事，但老闆自己測就被導去登入頁
+#   RFID 看板  → 店內電腦登過後台，閒置半小時後所有刷卡都變成 302，
+#                而且是靜靜地失敗，沒有人會發現
+# 所以這幾條路徑整個跳過：不導向，也不更新 last_activity（否則看板一直
+# 輪詢就會把老闆的 session 永遠續命，閒置逾時等於沒有）。
+
+IDLE_EXEMPT_PREFIXES = (
+    '/liff/',                   # 員工端網頁，不需要後台身分
+    '/attendance/webhook/',     # LINE 推來的
+    '/dashboard/rfid/',         # 店內刷卡看板與其端點
+    '/healthz',                 # 健康檢查
+)
+
 
 def idle_limit_seconds():
     return getattr(settings, 'ADMIN_SESSION_IDLE_SECONDS', 1800)
@@ -27,6 +43,9 @@ class IdleSessionTimeoutMiddleware:
         self.get_response = get_response
 
     def __call__(self, request):
+        if request.path.startswith(IDLE_EXEMPT_PREFIXES):
+            return self.get_response(request)
+
         user = getattr(request, 'user', None)
         if user is not None and user.is_authenticated:
             now = int(time.time())
